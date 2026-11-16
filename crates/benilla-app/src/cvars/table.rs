@@ -202,7 +202,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
         crate::logon_handshake::CVAR_LOGON_HANDSHAKE,
         crate::logon_handshake::DEFAULT_LOGON_HANDSHAKE,
         "benilla's own — the reference has one logon handshake and no setting for it; \
-         `strong` asks a server that knows it for a 4096-bit group and SHA-512",
+         `strong` asks for a 4096-bit group and SHA-512, `stock` is for a 1.12 realmd",
     )
     .checked(crate::logon_handshake::check),
     // `autoClearAFK` (`0x5e24d4`, "1" `0x82e748`, handle `[0xc4d68c]` set at `0x5e24ef`, read at

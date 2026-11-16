@@ -1,16 +1,17 @@
 //! Which SRP6 handshake a logon speaks: benilla's own CVar `logonHandshake`.
 //!
-//! Deviation: the reference has one logon handshake and no setting for it. benilla names the
-//! one to speak because a server that knows the strong one ([`Handshake::Strong`]) keeps the
-//! password off the stock handshake's 256-bit group, and the choice has to be the player's: a
-//! logon that fell back by itself could be pushed back by whoever sits on the line.
+//! Deviation: the reference has one logon handshake and no setting for it. benilla speaks the
+//! strong one ([`Handshake::Strong`]) unless told otherwise, because the stock handshake's
+//! 256-bit group no longer keeps a password from whoever records the logon. A stock realmd
+//! does not know it and the logon ends there; `stock` is the player's to set, because a logon
+//! that fell back by itself could be pushed back by whoever sits on the line.
 
 use benilla_protocol::Handshake;
 use benilla_ui::script::{CvarRows, CvarVerdict};
 
 pub(crate) const CVAR_LOGON_HANDSHAKE: &str = "logonHandshake";
-/// The 1.12.1 client's handshake, which every realmd speaks.
-pub(crate) const DEFAULT_LOGON_HANDSHAKE: &str = "stock";
+/// The strong handshake: the weak one is the one a player has to ask for.
+pub(crate) const DEFAULT_LOGON_HANDSHAKE: &str = "strong";
 
 /// The handshake a CVar value names, `None` for one that names neither.
 pub(crate) fn parse(value: &str) -> Option<Handshake> {
@@ -44,7 +45,7 @@ pub(crate) fn check(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVer
 /// with that said, where a stock one would send the password the weak way unnoticed.
 pub(crate) fn applied(value: Option<&str>) -> Handshake {
     let Some(value) = value else {
-        return Handshake::default();
+        return Handshake::Strong;
     };
     parse(value).unwrap_or_else(|| {
         bevy::log::warn!("cvar logonHandshake: '{value}' names no handshake, speaking strong");
@@ -57,8 +58,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_the_stock_handshake() {
-        assert_eq!(parse(DEFAULT_LOGON_HANDSHAKE), Some(Handshake::Stock));
+    fn the_default_is_the_strong_handshake() {
+        assert_eq!(parse(DEFAULT_LOGON_HANDSHAKE), Some(Handshake::Strong));
     }
 
     #[test]
@@ -81,7 +82,7 @@ mod tests {
     /// A saved typo must not turn into the weak handshake.
     #[test]
     fn a_saved_value_that_names_nothing_never_speaks_stock() {
-        assert_eq!(applied(None), Handshake::Stock);
+        assert_eq!(applied(None), Handshake::Strong);
         assert_eq!(applied(Some("stock")), Handshake::Stock);
         assert_eq!(applied(Some("strong")), Handshake::Strong);
         assert_eq!(applied(Some("storng")), Handshake::Strong);
