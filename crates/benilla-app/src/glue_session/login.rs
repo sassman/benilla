@@ -48,7 +48,10 @@ pub(super) fn build(app: &mut App) {
                 .in_set(LoginPolicy)
                 .after(benilla_world::schedule::WorldStage::Net)
                 // After the calls, whose `realmList` callback writes the address it logs on to.
-                .after(crate::vm_pass::VmPass::End),
+                .after(crate::vm_pass::VmPass::End)
+                // A submit reads `logonHandshake` off the CVar rows the tip's driver writes its
+                // own into; after it, so the read never races that write.
+                .after(crate::game_tip::drive_game_tip),
         )
         .add_systems(Update, debug_login_shot.after(LoginPolicy));
 }

@@ -408,7 +408,7 @@ impl Plugin for GameTipPlugin {
 
 /// Takes the raise's tip edge and shows or hides the line; [`paint_game_tip`] lays it out. The
 /// reference picks the row in `EnterWorld` and draws it every frame.
-fn drive_game_tip(
+pub(crate) fn drive_game_tip(
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
     mut tips: ResMut<GameTips>,
     mut setting: ResMut<GameTipSetting>,
