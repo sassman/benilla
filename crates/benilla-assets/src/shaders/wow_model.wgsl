@@ -813,7 +813,17 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             faded_alpha = stage_alpha(stage1_preset, faded_alpha, tex1.a);
         }
     }
+#ifdef WOW_ENH_A2C
+    // Fork enhancement: the alpha test's edge, one pixel wide, as the multisample coverage.
+    let cutout_coverage = clamp(
+        (base_color.a - pbr_input.material.alpha_cutoff) / max(fwidth(base_color.a), 1e-4) + 0.5,
+        0.0,
+        1.0,
+    );
+    let base = vec4<f32>(base_color.rgb, 1.0);
+#else
     let base = alpha_discard(pbr_input.material, base_color);
+#endif
 
     // --- Lighting --------------------------------------------------------------------------------
     // The stage-0 modulate: the texel times the lit colour `vertex_light` clamped per vertex.
@@ -920,6 +930,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     }
     // Raw gamma out: blending happens in gamma like the reference's byte framebuffer; the frame
     // decodes once, in the FFXGlow combine.
+#ifdef WOW_ENH_A2C
+    out.color = vec4<f32>(out_rgb, cutout_coverage);
+#else
     out.color = vec4<f32>(out_rgb, select(faded_alpha, 1.0, opaque_intent));
+#endif
     return out;
 }

@@ -310,6 +310,11 @@ fn prepare_static_gx(
                 if cutout {
                     defs.push(ShaderDefVal::from("GX_CUTOUT"));
                 }
+                // Fork enhancement: the cutout's edge becomes multisample coverage.
+                let coverage = cutout && msaa.samples() > 1 && benilla_enhanced::cutout_coverage();
+                if coverage {
+                    defs.push(ShaderDefVal::from("WOW_ENH_A2C"));
+                }
                 let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(
                         format!("static_gx c{} t{}", u8::from(cutout), u8::from(two_sided)).into(),
@@ -344,6 +349,7 @@ fn prepare_static_gx(
                     }),
                     multisample: MultisampleState {
                         count: msaa.samples(),
+                        alpha_to_coverage_enabled: coverage,
                         ..Default::default()
                     },
                     ..default()

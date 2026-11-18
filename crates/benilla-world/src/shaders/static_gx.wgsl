@@ -312,10 +312,16 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             base = c_mixed;
         }
     }
+    var coverage = 1.0;
 #ifdef GX_CUTOUT
+#ifdef WOW_ENH_A2C
+    // Fork enhancement: the alpha test's edge, one pixel wide, as the multisample coverage.
+    coverage = clamp((base.a - VANILLA_ALPHA_KEY) / max(fwidth(base.a), 1e-4) + 0.5, 0.0, 1.0);
+#else
     if (base.a < VANILLA_ALPHA_KEY) {
         discard;
     }
+#endif
 #endif
     // A colour-less batch takes a constant 1.0, not interpolated white: interpolating a constant
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
@@ -358,6 +364,6 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let factor = clamp((fog_span.y - eye_z) / denom, 0.0, 1.0);
         rgb = mix(fog_color.xyz, rgb, factor);
     }
-    // Gamma-space output; alpha pinned 1.0, every draw here is opaque.
-    return vec4<f32>(rgb, 1.0);
+    // Gamma-space output; every draw here is opaque, so alpha is 1.0 or the cutout's coverage.
+    return vec4<f32>(rgb, coverage);
 }

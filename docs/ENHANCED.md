@@ -16,13 +16,13 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-00-baseline` | none | - | the reference frame |
 | `enhanced-01-msaa` | 4x multisampling | `WOW_MSAA=4` | silhouettes against the sky; cutout textures stay jagged |
 | `enhanced-02-aniso` | 16x anisotropic filtering | `WOW_ANISO=16` | ground and walls seen at a flat angle |
+| `enhanced-03-a2c` | cutout edges as multisample coverage | `WOW_ENH_A2C=1` | needles, leaves, grass, fence tops; thin blades get slightly lighter |
 
+The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost is not measured for any of them yet (`WOW_GPU_MS=1` is the instrument).
 
 ## Next, ready to build
 
-- **Smooth cutout edges**: alpha-to-coverage on the alpha-tested batches, so multisampling reaches
-  leaves, grass and fences.
 - **Per-pixel lighting**: the light sum of `terrain.wgsl` and `wow_model.wgsl` moves from the
   vertex to the fragment stage.
 - **Colour grading**: a curve in the FFXGlow combine.

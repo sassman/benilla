@@ -1,0 +1,9 @@
+[package]
+name = "benilla-enhanced"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The fork's enhancement switches: every one off by default, so the frame is the reference's"
+
+[lints]
+workspace = true

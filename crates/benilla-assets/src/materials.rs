@@ -287,6 +287,18 @@ impl MaterialExtension for WowModelExt {
                 ds.depth_write_enabled = true;
             }
         }
+        // Fork enhancement: an alpha-tested batch's edge becomes multisample coverage. The
+        // depth-prime twin keeps its discard: it writes no colour, so no alpha.
+        if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
+            && key.mesh_key.msaa_samples() > 1
+            && !key.bind_group_data.zfill
+            && benilla_enhanced::cutout_coverage()
+        {
+            descriptor.multisample.alpha_to_coverage_enabled = true;
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_A2C".into());
+            }
+        }
         // The waterline clip (`benilla_world::straddle`) keys on the blend pass: no new pipelines.
         if key
             .mesh_key

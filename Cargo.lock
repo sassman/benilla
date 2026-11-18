@@ -559,6 +559,7 @@ name = "benilla-assets"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "benilla-enhanced",
  "benilla-formats",
  "bevy",
  "image",
@@ -587,6 +588,10 @@ version = "0.3.1"
 dependencies = [
  "benilla-bytes",
 ]
+
+[[package]]
+name = "benilla-enhanced"
+version = "0.3.1"
 
 [[package]]
 name = "benilla-formats"
@@ -704,6 +709,7 @@ version = "0.3.1"
 dependencies = [
  "avian3d",
  "benilla-assets",
+ "benilla-enhanced",
  "benilla-formats",
  "benilla-wmo",
  "bevy",
