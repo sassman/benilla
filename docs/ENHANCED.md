@@ -19,12 +19,14 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-03-a2c` | cutout edges as multisample coverage | `WOW_ENH_A2C=1` | needles, leaves, grass, fence tops; thin blades get slightly lighter |
 | `enhanced-04-pixel-light` | light sums per pixel, not per vertex | `WOW_ENH_PIXEL_LIGHT=1` | torch and fire light on nearby surfaces, the lit side of tree crowns; sunlit ground hardly moves |
 | `enhanced-05-sun-shadow` | sun shadows from a cascaded shadow map | `WOW_ENH_SUN_SHADOW=1` | ground under trees and buildings, lit and shaded sides of trunks and props |
+| `enhanced-06-skinned-shadow` | rigged models cast the pose they are drawn in | part of `WOW_ENH_SUN_SHADOW` | a character's shadow from above: arms, head, the gap between arm and body |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
-Frame cost, `WOW_FPS_PROBE=400` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal):
-the frame holds 60 fps in all three states, so only the CPU share separates them: 9.9 ms with
-everything off, 10.0 ms with iterations 1-4, 12.9 ms with sun shadows (drawn submeshes 94 -> 888,
-the static world being back on the entity path). GPU time is not separated out yet.
+Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
+three runs each: the frame holds 60 fps in every state, so only the CPU share separates them:
+6.8-7.7 ms with everything off, 6.7-7.3 ms with iterations 1-4, 10.0-10.4 ms with sun shadows
+(drawn submeshes 94 -> 888, the static world being back on the entity path). Runs differ by up to
+1 ms with the machine's load. GPU time is not separated out yet.
 
 Besides the live shots, a shader change is checked on the server-less captures (`WOW_CAPTURE`),
 which repeat byte for byte: the same scenario with the switches off must diff 0.000 against the
@@ -44,13 +46,16 @@ Live at the three landmarks: the Crossroads tree shades the grass and the wall b
 Razor Hill palisade throws its spikes on the ground, the Orgrimmar tower shades the roof below.
 Open daylight changes less than a forest does.
 
+Iteration 6 gave the shadow pass a depth-only vertex stage in `wow_model.wgsl` (compiled under
+`PREPASS_PIPELINE`) that skins by the rig palette, so a rigged model casts its animated pose. It
+carries no normals yet, which ambient occlusion will need.
+
 Open, each a later iteration:
 
 - **The static world runs on the entity path** while shadows are on (`static_gx` and the doodad
   merge are off): the retained pass has its own pipeline, which neither casts into nor reads the
   map. This is the CPU cost above; teaching that pass both is the fix.
-- **Skinned models cast in their bind pose**: the shadow pass does not run benilla's skinning. A
-  prepass vertex stage with the rig palette is the fix; blob shadows are still drawn meanwhile.
+- **Blob shadows are still drawn** under units, on top of the real shadow.
 - **Liquid receives no shadow.**
 - **Shadows follow the lighting sun at night too**, since the reference lights from it all day.
 
@@ -60,16 +65,16 @@ Open, each a later iteration:
 
 ## Roadmap to unblock
 
-Per-pixel lighting (iteration 4) and the shadow sun (iteration 5) are in. What is left hangs on a
-depth pass that runs benilla's own vertex stages (skinned shadow casters, ambient occlusion) and
-on generated textures (normal maps).
+Per-pixel lighting (iteration 4), the shadow sun (iteration 5) and a depth pass that runs
+benilla's skinning (iteration 6) are in. Ambient occlusion builds on that depth pass; normal maps
+wait on generated textures.
 
 ### Ambient occlusion
 
 Bevy's SSAO requires `DepthPrepass` and `NormalPrepass`, refuses any `Msaa` but `Off`, and only
 Bevy's lighting reads its result.
 
-1. The depth and normal prepass with benilla's vertex stages (shared with skinned shadow casters).
+1. Normals in the depth-only vertex stage of iteration 6, and a camera depth and normal prepass.
 2. The multisampling conflict: an occlusion pass of our own, or a post-process anti-aliasing in
    place of iteration 1.
 3. The result applied to the ambient share in our shaders.
