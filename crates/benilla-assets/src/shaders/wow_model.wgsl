@@ -25,6 +25,9 @@
 #ifdef WOW_ENH_SUN_SHADOW
 #import bevy_pbr::{shadows::fetch_directional_shadow, mesh_view_bindings::lights}
 #endif
+#ifdef PREPASS_PIPELINE
+#import bevy_pbr::{prepass_io, view_transformations::position_world_to_clip}
+#endif
 
 // Fork enhancement: the sun's visibility at the pixel being lit, 1.0 in the vertex stage and with
 // the switch off, so the laws below read it without a change of signature.
@@ -548,6 +551,7 @@ fn vertex_light(
     return clamp(c * e + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+#ifndef PREPASS_PIPELINE
 // Bevy 0.18's `mesh.wgsl` vertex stage plus our skinning and point lights. A `MaterialExtension`
 // replaces the whole stage, so this must track Bevy's on upgrades.
 @vertex
@@ -1002,3 +1006,71 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut
 #endif
     return out;
 }
+#else
+// Fork enhancement: the depth-only vertex stage of the sun's shadow pass, Bevy's `prepass.wgsl`
+// with the palette skinning above, so a rigged model casts the pose it is drawn in. The reference
+// has no depth pass. Normals, tangents, morphs and motion vectors are not carried: nothing here
+// runs a normal or motion prepass.
+struct WowPrepassVertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+#ifdef VERTEX_UVS_A
+    @location(1) uv: vec2<f32>,
+#endif
+#ifdef VERTEX_UVS_B
+    @location(2) uv_b: vec2<f32>,
+#endif
+#ifdef VERTEX_COLORS
+    @location(7) color: vec4<f32>,
+#endif
+#ifdef WOW_RIG_SKIN
+    @location(10) joint_indices: vec4<u32>,
+    @location(11) joint_weights: vec4<f32>,
+#endif
+}
+
+@vertex
+fn vertex(vertex: WowPrepassVertex) -> prepass_io::VertexOutput {
+    var out: prepass_io::VertexOutput;
+    let mesh_world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+#ifdef WOW_RIG_SKIN
+    let frame_from_local = wow_skin_model(
+        vertex.instance_index,
+        vertex.joint_indices,
+        vertex.joint_weights
+    );
+    let frame_origin = wow_light.rig_origin[wow_rig_slot(vertex.instance_index)].xyz;
+    out.world_position = vec4<f32>(
+        (frame_from_local * vec4<f32>(vertex.position, 1.0)).xyz + frame_origin,
+        1.0,
+    );
+#else
+    out.world_position = mesh_functions::mesh_position_local_to_world(
+        mesh_world_from_local,
+        vec4<f32>(vertex.position, 1.0)
+    );
+#endif
+    out.position = position_world_to_clip(out.world_position.xyz);
+#ifdef UNCLIPPED_DEPTH_ORTHO_EMULATION
+    out.unclipped_depth = out.position.z;
+    out.position.z = min(out.position.z, 1.0);
+#endif
+#ifdef VERTEX_UVS_A
+    out.uv = vertex.uv;
+#endif
+#ifdef VERTEX_UVS_B
+    out.uv_b = vertex.uv_b;
+#endif
+#ifdef VERTEX_COLORS
+    out.color = vertex.color;
+#endif
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index = vertex.instance_index;
+#endif
+#ifdef VISIBILITY_RANGE_DITHER
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex.instance_index, mesh_world_from_local[3]);
+#endif
+    return out;
+}
+#endif

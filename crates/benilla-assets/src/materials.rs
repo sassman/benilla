@@ -157,6 +157,16 @@ impl MaterialExtension for WowModelExt {
         "embedded://benilla_assets/shaders/wow_model.wgsl".into()
     }
 
+    /// Fork enhancement: the sun's shadow pass skins by the rig palette, which only this shader
+    /// knows. Bevy's own prepass stage otherwise, which nothing draws through in the reference.
+    fn prepass_vertex_shader() -> ShaderRef {
+        if benilla_enhanced::sun_shadows() {
+            "embedded://benilla_assets/shaders/wow_model.wgsl".into()
+        } else {
+            ShaderRef::Default
+        }
+    }
+
     /// The reference writes depth for every M2 batch, transparent ones too, and tests `LEQUAL`,
     /// unless render flag 0x10 (no write) or 0x08 (no test) clears it (`0x70c190`).
     fn specialize(
@@ -168,6 +178,18 @@ impl MaterialExtension for WowModelExt {
         // Fork enhancement: the sun's shadow pass draws through Bevy's own prepass shader, whose
         // vertex inputs and state are not this stage's; the reference has no such pass.
         if is_prepass(descriptor) {
+            // A rigged mesh skins there too: the palette joints join the layout Bevy built, at
+            // the locations `WowPrepassVertex` reads them.
+            if layout.0.contains(crate::ATTRIBUTE_WOW_JOINT_INDEX) {
+                let joints = layout.0.get_layout(&[
+                    crate::ATTRIBUTE_WOW_JOINT_INDEX.at_shader_location(10),
+                    crate::ATTRIBUTE_WOW_JOINT_WEIGHT.at_shader_location(11),
+                ])?;
+                if let Some(buffer) = descriptor.vertex.buffers.first_mut() {
+                    buffer.attributes.extend(joints.attributes);
+                    descriptor.vertex.shader_defs.push("WOW_RIG_SKIN".into());
+                }
+            }
             return Ok(());
         }
         // `WOW_RIG_SKIN` skins from the shared buffer's palette. The base layout lacks our joint
