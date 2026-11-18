@@ -52,7 +52,7 @@ impl SkyboxWeight {
 
 /// One batch of a built skybox model.
 #[derive(Component)]
-struct SkyboxPart {
+pub(crate) struct SkyboxPart {
     /// The skybox model path this batch belongs to.
     path: String,
     /// The batch's authored-blend material, drawn at weight 1.0.

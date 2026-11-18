@@ -15,6 +15,9 @@
     view_transformations::position_world_to_clip,
     mesh_view_bindings::view,
 }
+#ifdef WOW_ENH_SUN_SHADOW
+#import bevy_pbr::{shadows::fetch_directional_shadow, mesh_view_bindings::lights}
+#endif
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -146,10 +149,11 @@ fn sun_sheen(P: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 
 // The whole diffuse sum at P on normal n, clamped: ambient, sun N·L, and the chunk's three
-// nearest point lights with their over-gamut colours raw.
-fn diffuse_sum(P: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// nearest point lights with their over-gamut colours raw. `sun_vis` is the sun's visibility, 1.0
+// for the reference, whose terrain shadow is the baked MCSH bit alone.
+fn diffuse_sum(P: vec3<f32>, n: vec3<f32>, sun_vis: f32) -> vec3<f32> {
     let l = -normalize(wow_light.light_sun.xyz);
-    let ndotl = max(dot(n, l), 0.0);
+    let ndotl = max(dot(n, l), 0.0) * sun_vis;
     let points = point_light_sum(P, n, mcnk_cell_anchor(P));
     return clamp(
         wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl + points,
@@ -174,7 +178,7 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     // Gouraud-interpolated.
     let n = normalize(world_normal);
     out.specular = sun_sheen(out.world_position.xyz, n);
-    out.primary = diffuse_sum(out.world_position.xyz, n);
+    out.primary = diffuse_sum(out.world_position.xyz, n, 1.0);
 #ifdef WOW_ENH_PIXEL_LIGHT
     out.world_normal = n;
 #endif
@@ -225,7 +229,16 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
 #ifdef WOW_ENH_PIXEL_LIGHT
     // Fork enhancement: both sums at the pixel, on the interpolated normal.
     let px_n = normalize(in.world_normal);
-    let primary = diffuse_sum(in.world_position.xyz, px_n);
+    var sun_vis = 1.0;
+#ifdef WOW_ENH_SUN_SHADOW
+    // The sun's shadow map: it takes the sun out of the diffuse sum here and stands in for the
+    // baked MCSH bit below.
+    if (lights.n_directional_lights > 0u) {
+        let shadow_p = vec4<f32>(in.world_position.xyz, 1.0);
+        sun_vis = fetch_directional_shadow(0u, shadow_p, px_n, (view.view_from_world * shadow_p).z);
+    }
+#endif
+    let primary = diffuse_sum(in.world_position.xyz, px_n, sun_vis);
     let specular = sun_sheen(in.world_position.xyz, px_n);
 #else
     let primary = in.primary;
@@ -240,12 +253,22 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // implicit derivatives need uniform control flow, and `si` is a varying.
     let si = in.uv_b.y;
     let mcsh = textureSample(shadow_array, splat_samp, auv, max(i32(round(si)), 0)).r;
+#ifdef WOW_ENH_SUN_SHADOW
+    let shadow_lit = sun_vis;
+#else
     let shadow_lit = select(1.0, 1.0 - mcsh, si >= 0.0);
+#endif
 
     // The `terrainp_s.bls` combine, then an LDR clamp:
     //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint)
     //   specular = sheen · mask · shadow                 (none in shadow)
+#ifdef WOW_ENH_SUN_SHADOW
+    // The flat −30% is the reference's stand-in for the sun it could not remove per pixel;
+    // `diffuse_sum` has removed it, so applying both would shade twice.
+    let diffuse_term = color * primary;
+#else
     let diffuse_term = color * primary * (0.3 * shadow_lit + 0.7);
+#endif
     let spec_term = specular * specmask * shadow_lit;
     var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
@@ -258,6 +281,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         tuned = mix(wow_light.fog_color.xyz, tuned, factor);
     }
 
+#ifdef WOW_ENH_SHADOW_DEBUG
+    tuned = vec3<f32>(shadow_lit);
+#endif
     // Raw gamma out: the framebuffer holds gamma bytes and blends in gamma like the reference's;
     // the frame's one decode is the FFXGlow combine.
     return vec4<f32>(tuned, 1.0);

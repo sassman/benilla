@@ -297,6 +297,11 @@ impl MaterialExtension for WowModelExt {
                 fragment.shader_defs.push("WOW_ENH_PIXEL_LIGHT".into());
             }
         }
+        if benilla_enhanced::sun_shadows() {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_SUN_SHADOW".into());
+            }
+        }
         // Fork enhancement: an alpha-tested batch's edge becomes multisample coverage. The
         // depth-prime twin keeps its discard: it writes no colour, so no alpha.
         if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
@@ -478,6 +483,14 @@ impl MaterialExtension for TerrainExtension {
                 .push("WOW_ENH_PIXEL_LIGHT".into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_ENH_PIXEL_LIGHT".into());
+            }
+        }
+        if benilla_enhanced::sun_shadows() {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_SUN_SHADOW".into());
+                if benilla_enhanced::shadow_debug() {
+                    fragment.shader_defs.push("WOW_ENH_SHADOW_DEBUG".into());
+                }
             }
         }
         Ok(())

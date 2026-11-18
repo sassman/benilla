@@ -23,5 +23,21 @@ pub fn cutout_coverage() -> bool {
 /// sun's diffuse hardly moves, being near linear in the normal.
 pub fn pixel_light() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    on(&ON, "WOW_ENH_PIXEL_LIGHT")
+    on(&ON, "WOW_ENH_PIXEL_LIGHT") || sun_shadows()
+}
+
+/// `WOW_ENH_SUN_SHADOW=1`: a shadow map from the sun feeds the reference's own shadow laws, where
+/// the reference has only the baked MCSH bit per terrain texel and a shade byte per model: terrain
+/// takes `terrainp_s.bls`'s shadowed combine, an M2 the shadowed intensity of its `Model2.bls`
+/// lobe, the FFP lanes lose the sun's diffuse. Implies [`pixel_light`], which carries the term.
+pub fn sun_shadows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on(&ON, "WOW_ENH_SUN_SHADOW")
+}
+
+/// `WOW_ENH_SHADOW_DEBUG=1`: terrain draws the sun's visibility as grey, the instrument for what
+/// the shadow map holds.
+pub fn shadow_debug() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on(&ON, "WOW_ENH_SHADOW_DEBUG")
 }

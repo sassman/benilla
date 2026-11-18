@@ -22,6 +22,13 @@
     mesh_view_bindings::view,
     mesh_functions,
 }
+#ifdef WOW_ENH_SUN_SHADOW
+#import bevy_pbr::{shadows::fetch_directional_shadow, mesh_view_bindings::lights}
+#endif
+
+// Fork enhancement: the sun's visibility at the pixel being lit, 1.0 in the vertex stage and with
+// the switch off, so the laws below read it without a change of signature.
+var<private> enh_sun_vis: f32 = 1.0;
 
 // bevy_pbr 0.18.1's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -421,7 +428,13 @@ fn vertex_light(
     let interior_prop = is_interior && !is_wmo;
     let fade_tag = raw_tag & 0x3fffffffu;
     let highlight = highlight_add(raw_tag);
+#ifdef WOW_ENH_SUN_SHADOW
+    // Fork enhancement: the to-light vector shortened by the sun's visibility, so every N·L below
+    // is the shadowed one.
+    let L = -normalize(wow_light.light_sun.xyz) * enh_sun_vis;
+#else
     let L = -normalize(wow_light.light_sun.xyz);
+#endif
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
     let n_lit = wow_normalize(world_normal);
     let ndotl = max(dot(n_lit, L), 0.0);
@@ -474,9 +487,17 @@ fn vertex_light(
     // The intensity is baked into the SH unclamped (`0x71c4e0`); only the per-vertex sum clamps.
     let inst_shade = select(f32((fade_tag >> 6u) & 0xffu) / 255.0, 0.0, interior_prop);
     let mat_shade = select(0.0, 1.0, m.sun_scale.x < 0.5);
+#ifndef WOW_ENH_SUN_SHADOW
     let shade_t = max(mat_shade, inst_shade);
     let mid_band = m.sun_scale.x >= 0.5 && m.sun_scale.x < 0.85;
     let intensity = select(mix(2.5, 0.5, shade_t), 1.0, mid_band);
+#else
+    // Fork enhancement: the shadow map is the shade, for an entity and a doodad alike, in place
+    // of the MCSH bit under either; a doodad's lit intensity stays 1.0.
+    let shade_t = select(1.0 - enh_sun_vis, 0.0, interior_prop);
+    let doodad = m.sun_scale.x < 0.85;
+    let intensity = mix(select(2.5, 1.0, doodad), 0.5, shade_t);
+#endif
     // One `intensity` multiply covers every sun band (never I²); the c10 `.w` ambient does not
     // scale. `pack_model_core_rows` packs the same closed form.
     let sun_dc = wow_light.grade.yzw * intensity;
@@ -663,6 +684,13 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
 // Fork enhancement: the vertex stage's light law at one pixel, on the interpolated normal.
 fn enh_pixel_primary(vs: WowVsOut) -> vec3<f32> {
     let n = wow_normalize(vs.world_normal);
+#ifdef WOW_ENH_SUN_SHADOW
+    // Outdoors only: an interior takes no sun.
+    if (m.model_flags.z < 0.5 && lights.n_directional_lights > 0u) {
+        let shadow_p = vec4<f32>(vs.world_position.xyz, 1.0);
+        enh_sun_vis = fetch_directional_shadow(0u, shadow_p, n, (view.view_from_world * shadow_p).z);
+    }
+#endif
     var lit = vec4<f32>(0.0);
     if (m.model_flags.x < 0.5 && m.model_flags.z < 0.5) {
         var anchor = mesh_functions::get_world_from_local(vs.instance_index)[3].xyz;

@@ -197,7 +197,11 @@ pub struct StaticMerge {
 /// Whether the consolidation is armed, read once: on unless `WOW_STATIC_MERGE=0`.
 pub fn merge_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("WOW_STATIC_MERGE").as_deref() != Ok("0"))
+    // Fork enhancement: a merged blob casts its cutout cards as solid quads, so sun shadows
+    // leave the doodads unmerged.
+    *ON.get_or_init(|| {
+        std::env::var("WOW_STATIC_MERGE").as_deref() != Ok("0") && !benilla_enhanced::sun_shadows()
+    })
 }
 
 impl StaticMerge {
