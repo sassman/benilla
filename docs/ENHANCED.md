@@ -18,7 +18,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-02-aniso` | 16x anisotropic filtering | `WOW_ANISO=16` | ground and walls seen at a flat angle |
 | `enhanced-03-a2c` | cutout edges as multisample coverage | `WOW_ENH_A2C=1` | needles, leaves, grass, fence tops; thin blades get slightly lighter |
 | `enhanced-04-pixel-light` | light sums per pixel, not per vertex | `WOW_ENH_PIXEL_LIGHT=1` | torch and fire light on nearby surfaces, the lit side of tree crowns; sunlit ground hardly moves |
-| `enhanced-05-sun-shadow` (tag pending the live shots) | sun shadows from a cascaded shadow map | `WOW_ENH_SUN_SHADOW=1` | ground under trees and buildings, lit and shaded sides of trunks and props |
+| `enhanced-05-sun-shadow` | sun shadows from a cascaded shadow map | `WOW_ENH_SUN_SHADOW=1` | ground under trees and buildings, lit and shaded sides of trunks and props |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=400` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal):
@@ -39,6 +39,10 @@ lighting sun; four cascades reach 220 yd. Its map feeds the reference's own shad
 loses the sun's diffuse and sheen where the reference had the baked MCSH bit, an M2 takes the
 shadowed intensity of its `Model2.bls` lobe (0.5) where it had a shade byte, the FFP lanes lose
 N.L. Only terrain and models cast: sky, clouds, far mountains, water and skyboxes are muted.
+
+Live at the three landmarks: the Crossroads tree shades the grass and the wall behind it, the
+Razor Hill palisade throws its spikes on the ground, the Orgrimmar tower shades the roof below.
+Open daylight changes less than a forest does.
 
 Open, each a later iteration:
 
