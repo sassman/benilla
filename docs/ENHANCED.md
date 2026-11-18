@@ -20,6 +20,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-04-pixel-light` | light sums per pixel, not per vertex | `WOW_ENH_PIXEL_LIGHT=1` | torch and fire light on nearby surfaces, the lit side of tree crowns; sunlit ground hardly moves |
 | `enhanced-05-sun-shadow` | sun shadows from a cascaded shadow map | `WOW_ENH_SUN_SHADOW=1` | ground under trees and buildings, lit and shaded sides of trunks and props |
 | `enhanced-06-skinned-shadow` | rigged models cast the pose they are drawn in | part of `WOW_ENH_SUN_SHADOW` | a character's shadow from above: arms, head, the gap between arm and body |
+| `enhanced-07-water-blob` | water takes the sun shadow; the blob shadow goes where the sun shadow replaces it | part of `WOW_ENH_SUN_SHADOW` | water under trees and banks; the ground at a character's feet |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -32,7 +33,9 @@ Besides the live shots, a shader change is checked on the server-less captures (
 which repeat byte for byte: the same scenario with the switches off must diff 0.000 against the
 build before the change, so the default frame stays the reference's. Iteration 4: 0.000 off;
 MAE 0.50 (`water-noon`) and 0.38 (`felwood-night`) on. Iteration 5: 0.000 off; MAE 3.12 and 7.25
-against iteration 4.
+against iteration 4. Iteration 7: 0.000 off; MAE 5.50 and 2.08 against iteration 6, all of it on
+the water. One `water-noon` run with the switches off came back with a single pixel off by 9 and
+a rerun came back identical, so that capture is not strictly byte-repeatable.
 
 ## Sun shadows as built (iteration 5)
 
@@ -50,13 +53,21 @@ Iteration 6 gave the shadow pass a depth-only vertex stage in `wow_model.wgsl` (
 `PREPASS_PIPELINE`) that skins by the rig palette, so a rigged model casts its animated pose. It
 carries no normals yet, which ambient occlusion will need.
 
+Iteration 7 closed two gaps. `liquid.wgsl` reads the map in its two lit arms (ADT water and WMO
+exterior water): a shaded pixel loses the sun's diffuse and its sheen and keeps ambient times the
+depth swatch, so shaded water turns clearly darker and bluer than lit water. The unit blob shadow
+(`benilla_app::blob_shadow`) is withheld for a unit whose `InteriorAnchor` is on the exterior
+law, where the map draws its real shadow; indoors, and until the anchor resolves, the blob stays.
+A unit standing in a building's shade outdoors therefore has neither.
+
 Open, each a later iteration:
 
 - **The static world runs on the entity path** while shadows are on (`static_gx` and the doodad
   merge are off): the retained pass has its own pipeline, which neither casts into nor reads the
   map. This is the CPU cost above; teaching that pass both is the fix.
-- **Blob shadows are still drawn** under units, on top of the real shadow.
-- **Liquid receives no shadow.**
+- **Shaded water is strong**: the reference's water law has no softer shadow term to borrow, so
+  the step from lit to shaded water is the full sun term. A strength factor is the knob.
+- **Magma, slime and WMO interior pools** are unlit in the reference and take no shadow.
 - **Shadows follow the lighting sun at night too**, since the reference lights from it all day.
 
 ## Next, ready to build
