@@ -18,14 +18,37 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-02-aniso` | 16x anisotropic filtering | `WOW_ANISO=16` | ground and walls seen at a flat angle |
 | `enhanced-03-a2c` | cutout edges as multisample coverage | `WOW_ENH_A2C=1` | needles, leaves, grass, fence tops; thin blades get slightly lighter |
 | `enhanced-04-pixel-light` | light sums per pixel, not per vertex | `WOW_ENH_PIXEL_LIGHT=1` | torch and fire light on nearby surfaces, the lit side of tree crowns; sunlit ground hardly moves |
+| `enhanced-05-sun-shadow` (tag pending the live shots) | sun shadows from a cascaded shadow map | `WOW_ENH_SUN_SHADOW=1` | ground under trees and buildings, lit and shaded sides of trunks and props |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
-Frame cost is not measured for any of them yet (`WOW_GPU_MS=1` is the instrument).
+Frame cost, `WOW_FPS_PROBE=400` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal):
+the frame holds 60 fps in all three states, so only the CPU share separates them: 9.9 ms with
+everything off, 10.0 ms with iterations 1-4, 12.9 ms with sun shadows (drawn submeshes 94 -> 888,
+the static world being back on the entity path). GPU time is not separated out yet.
 
 Besides the live shots, a shader change is checked on the server-less captures (`WOW_CAPTURE`),
 which repeat byte for byte: the same scenario with the switches off must diff 0.000 against the
 build before the change, so the default frame stays the reference's. Iteration 4: 0.000 off;
-MAE 0.50 (`water-noon`) and 0.38 (`felwood-night`) on.
+MAE 0.50 (`water-noon`) and 0.38 (`felwood-night`) on. Iteration 5: 0.000 off; MAE 3.12 and 7.25
+against iteration 4.
+
+## Sun shadows as built (iteration 5)
+
+A Bevy `DirectionalLight` that only casts (`benilla_world::enhanced_sun`) follows the reference's
+lighting sun; four cascades reach 220 yd. Its map feeds the reference's own shadow laws: terrain
+loses the sun's diffuse and sheen where the reference had the baked MCSH bit, an M2 takes the
+shadowed intensity of its `Model2.bls` lobe (0.5) where it had a shade byte, the FFP lanes lose
+N.L. Only terrain and models cast: sky, clouds, far mountains, water and skyboxes are muted.
+
+Open, each a later iteration:
+
+- **The static world runs on the entity path** while shadows are on (`static_gx` and the doodad
+  merge are off): the retained pass has its own pipeline, which neither casts into nor reads the
+  map. This is the CPU cost above; teaching that pass both is the fix.
+- **Skinned models cast in their bind pose**: the shadow pass does not run benilla's skinning. A
+  prepass vertex stage with the rig palette is the fix; blob shadows are still drawn meanwhile.
+- **Liquid receives no shadow.**
+- **Shadows follow the lighting sun at night too**, since the reference lights from it all day.
 
 ## Next, ready to build
 
@@ -33,26 +56,16 @@ MAE 0.50 (`water-noon`) and 0.38 (`felwood-night`) on.
 
 ## Roadmap to unblock
 
-Two pieces of groundwork unlock most of it: per-pixel lighting (sun shadows, normal maps) and a
-depth and shadow pass that runs benilla's vertex stages (sun shadows, ambient occlusion).
-
-### Sun shadows
-
-benilla lights with the reference's own maths and has no Bevy light in the scene.
-
-1. Per-pixel lighting, so a shadow darkens the sun's share only. Done: iteration 4.
-2. A Bevy `DirectionalLight` that follows benilla's sun direction and renders a shadow map.
-3. A shadow pass that runs benilla's skinning and alpha test.
-4. The shadow map read in the terrain and model shaders; blob and MCSH shadows off while it is on.
-
-Expected: the largest single change; objects stop floating and the hour reads from the ground.
+Per-pixel lighting (iteration 4) and the shadow sun (iteration 5) are in. What is left hangs on a
+depth pass that runs benilla's own vertex stages (skinned shadow casters, ambient occlusion) and
+on generated textures (normal maps).
 
 ### Ambient occlusion
 
 Bevy's SSAO requires `DepthPrepass` and `NormalPrepass`, refuses any `Msaa` but `Off`, and only
 Bevy's lighting reads its result.
 
-1. The depth and normal prepass with benilla's vertex stages (shared with shadows, step 3).
+1. The depth and normal prepass with benilla's vertex stages (shared with skinned shadow casters).
 2. The multisampling conflict: an occlusion pass of our own, or a post-process anti-aliasing in
    place of iteration 1.
 3. The result applied to the ambient share in our shaders.
@@ -76,7 +89,7 @@ textures with painted shading, which can end up lit twice. Only as good as the g
 
 ### Light shafts
 
-Bevy's volumetric fog needs a shadow-mapped light, so it follows sun shadows; benilla's own
+Bevy's volumetric fog needs a shadow-mapped light, which iteration 5 provides; benilla's own
 distance fog has to be reconciled with it.
 
 ### Water reflections
