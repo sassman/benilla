@@ -28,6 +28,9 @@
     view_transformations::position_world_to_clip,
     mesh_view_bindings::{view, globals},
 }
+#ifdef WOW_ENH_SUN_SHADOW
+#import bevy_pbr::{shadows::fetch_directional_shadow, mesh_view_bindings::lights}
+#endif
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var frames: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var frames_samp: sampler;
@@ -185,7 +188,28 @@ fn swatch_at(shallow: vec4<f32>, deep: vec4<f32>, v: f32, ocean: bool) -> vec4<f
 }
 
 @fragment
-fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
+#ifndef WOW_ENH_SUN_SHADOW
+fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32>
+#else
+fn fragment(vs_in: LiquidVsOut) -> @location(0) vec4<f32>
+#endif
+{
+#ifdef WOW_ENH_SUN_SHADOW
+    // Fork enhancement: the sun's shadow map takes the sun out of the lit arms, its diffuse
+    // through the shortened to-light vector and its sheen here.
+    var in = vs_in;
+    var sun_vis = 1.0;
+    if (lights.n_directional_lights > 0u) {
+        let shadow_p = vec4<f32>(vs_in.world_position.xyz, 1.0);
+        sun_vis = fetch_directional_shadow(
+            0u,
+            shadow_p,
+            normalize(vs_in.world_normal),
+            (view.view_from_world * shadow_p).z,
+        );
+    }
+    in.secondary_vtx = vs_in.secondary_vtx * sun_vis;
+#endif
     // The far-clip wall, as terrain and models: discard beyond `fog_params.w` (0 disables it).
     if (wow_light.fog_params.w > 0.0) {
         let clip_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
@@ -245,7 +269,11 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // at `0x6b66be`. A DayNight slot is not a sub: `0x6d64d0` moves sub-8 out to `+0x4c`, so
         // the kernel's slot 16 is sub-17.
         let n_ext = normalize(in.world_normal);
+#ifndef WOW_ENH_SUN_SHADOW
         let to_light_ext = -normalize(wow_light.light_sun.xyz);
+#else
+        let to_light_ext = -normalize(wow_light.light_sun.xyz) * sun_vis;
+#endif
         let primary_ext = clamp(
             wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb
                 * max(dot(n_ext, to_light_ext), 0.0),
@@ -260,7 +288,11 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
 
     // The ADT arm. `primary`: the lit white vertex.
     let n = normalize(in.world_normal);
+#ifndef WOW_ENH_SUN_SHADOW
     let to_light = -normalize(wow_light.light_sun.xyz);
+#else
+    let to_light = -normalize(wow_light.light_sun.xyz) * sun_vis;
+#endif
     let ndotl = max(dot(n, to_light), 0.0);
     let primary = clamp(
         wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl,

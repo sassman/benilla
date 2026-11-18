@@ -171,6 +171,11 @@ pub struct InteriorAnchor {
 }
 
 impl InteriorAnchor {
+    /// Whether the anchor stands under the open sky, where the fork's sun shadow map reaches.
+    pub fn is_exterior(&self) -> bool {
+        matches!(self.law, AppliedLaw::Exterior)
+    }
+
     /// This anchor's law, for the inspect card's light readout (`crate::interact`).
     pub fn law_label(&self) -> String {
         match self.law {

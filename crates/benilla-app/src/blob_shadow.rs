@@ -241,6 +241,7 @@ fn update_shadows(
             Option<&crate::entities::mount::MountChild>,
             // The exterior-scene election's verdict on the root, after propagation.
             Option<&InheritedVisibility>,
+            Option<&benilla_world::interior::InteriorAnchor>,
         ),
         Without<BlobShadow>,
     >,
@@ -264,7 +265,8 @@ fn update_shadows(
     let surface_count = decals.receiver_count();
     for (shadow, mut key, mut verts) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, is_self, mount_child, drawn)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, is_self, mount_child, drawn, anchor)) = owners.get(shadow.owner)
+        else {
             // `sync_shadows` despawns it next frame.
             hide(&mut key, &mut verts);
             n_no_owner += 1;
@@ -274,6 +276,12 @@ fn update_shadows(
         if !drawn.is_none_or(|v| v.get()) {
             hide(&mut key, &mut verts);
             n_undrawn += 1;
+            continue;
+        }
+        // Fork enhancement: outdoors the sun's shadow map draws the unit's real shadow, so the
+        // blob would darken the ground twice. An interior takes no sun and keeps its blob.
+        if benilla_enhanced::sun_shadows() && anchor.is_some_and(|a| a.is_exterior()) {
+            hide(&mut key, &mut verts);
             continue;
         }
         // Until the mount's model lands, the rider's own box stands in.

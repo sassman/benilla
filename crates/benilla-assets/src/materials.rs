@@ -465,6 +465,11 @@ impl MaterialExtension for LiquidExt {
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.bias.constant = 0;
         }
+        if benilla_enhanced::sun_shadows() && !is_prepass(descriptor) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_SUN_SHADOW".into());
+            }
+        }
         Ok(())
     }
 }

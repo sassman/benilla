@@ -508,6 +508,7 @@ dependencies = [
  "assert_no_alloc",
  "avian3d",
  "benilla-assets",
+ "benilla-enhanced",
  "benilla-formats",
  "benilla-movie",
  "benilla-protocol",
