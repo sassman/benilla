@@ -139,6 +139,14 @@ pub struct WowModelExt {
     pub order: Option<benilla_formats::BatchOrder>,
 }
 
+/// Whether `descriptor` is Bevy's depth prepass pipeline, which a shadow-casting light draws.
+fn is_prepass(descriptor: &RenderPipelineDescriptor) -> bool {
+    descriptor
+        .label
+        .as_deref()
+        .is_some_and(|label| label.contains("prepass"))
+}
+
 impl MaterialExtension for WowModelExt {
     /// Bevy's mesh vertex plus the point-light term, per vertex like the reference's FFP.
     fn vertex_shader() -> ShaderRef {
@@ -157,6 +165,11 @@ impl MaterialExtension for WowModelExt {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        // Fork enhancement: the sun's shadow pass draws through Bevy's own prepass shader, whose
+        // vertex inputs and state are not this stage's; the reference has no such pass.
+        if is_prepass(descriptor) {
+            return Ok(());
+        }
         // `WOW_RIG_SKIN` skins from the shared buffer's palette. The base layout lacks our joint
         // attributes: rebuild it with Bevy's conditionals (mesh.rs, locations 0-5) plus 10/11.
         if layout.0.contains(crate::ATTRIBUTE_WOW_JOINT_INDEX) {
@@ -476,6 +489,9 @@ impl MaterialExtension for TerrainExtension {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if is_prepass(descriptor) {
+            return Ok(());
+        }
         if benilla_enhanced::pixel_light() {
             descriptor
                 .vertex
