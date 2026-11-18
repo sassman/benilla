@@ -14,6 +14,23 @@ comment naming the reference fact and why we differ. Anything else lives on top 
 crate of its own or a fork, and benilla opens a piece of itself to such a crate only when its own
 1.12.1 work creates that piece (`docs/CONTRIBUTING.md`, "Building on top").
 
+## This is a fork
+
+This checkout is a fork of [benilla](https://github.com/samwhosung/benilla) that explores
+rendering 1.12.1 better than 1.12.1 looked. Upstream stays the reference-faithful client, and its
+rule above still judges everything that is not an enhancement.
+
+- **An enhancement lives in a crate of its own** wherever it can, added through
+  `benilla_app::run_with` ("Building on top"), so upstream keeps merging cleanly.
+- **A change that has to reach inside benilla** (its Bevy setup, its cameras, its embedded
+  shaders) lives only on the branch `enhanced-visuals-experiment`, never on `main`, which tracks
+  upstream.
+- **That branch is never pushed**, to no remote: its commits and tags are kept local only.
+- **An enhancement is off until asked for**: with every switch at its default the frame is the
+  reference's, so the gates and the visual baselines still judge the fork against 1.12.1.
+- **Each enhancement is one iteration**, stacked on the last, tagged, and written up in
+  `docs/ENHANCED.md` with the tweak, its tag and the shots that show it.
+
 ## The loop
 
 1. **The reference first.** For anything fidelity-defining, get the mechanism from the real
