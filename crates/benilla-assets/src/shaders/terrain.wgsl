@@ -61,6 +61,10 @@ struct TerrainVsOut {
     // carried torch is (1.4, 0.87, 0.40)) saturates one vertex and falls off linearly from it,
     // where clamping per pixel would pin a wide plateau at white.
     @location(6) primary: vec3<f32>,
+#ifdef WOW_ENH_PIXEL_LIGHT
+    // Fork enhancement: the MCNR normal, for the per-pixel light.
+    @location(1) world_normal: vec3<f32>,
+#endif
 }
 
 // Terrain's point-light candidacy half-width (yd): `w + 10`, `w` being the chunk's bounding-sphere
@@ -131,6 +135,29 @@ fn mcnk_cell_anchor(P: vec3<f32>) -> vec3<f32> {
     return vec3<f32>((ix + 0.5) * cell - half, P.y, (iz + 0.5) * cell - half);
 }
 
+// The sun sheen at P on normal n: white material, row-9 colour, shininess `light_spec.w` (20),
+// local viewer, clamped.
+fn sun_sheen(P: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let l = -normalize(wow_light.light_sun.xyz); // to-light (the sun travels along +light_sun)
+    let v = normalize(view.world_position.xyz - P); // to-eye (local viewer)
+    let h = normalize(l + v);
+    let ndoth = max(dot(n, h), 0.0);
+    return clamp(wow_light.light_spec.rgb * pow(ndoth, wow_light.light_spec.w), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The whole diffuse sum at P on normal n, clamped: ambient, sun N·L, and the chunk's three
+// nearest point lights with their over-gamut colours raw.
+fn diffuse_sum(P: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let l = -normalize(wow_light.light_sun.xyz);
+    let ndotl = max(dot(n, l), 0.0);
+    let points = point_light_sum(P, n, mcnk_cell_anchor(P));
+    return clamp(
+        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl + points,
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+}
+
 @vertex
 fn vertex(in: Vertex) -> TerrainVsOut {
     var out: TerrainVsOut;
@@ -143,24 +170,14 @@ fn vertex(in: Vertex) -> TerrainVsOut {
     out.uv_b = in.uv_b;
     out.color = in.color;
 
-    // Sun specular per vertex: white material, row-9 colour, shininess `light_spec.w` (20), local
-    // viewer; clamped here, then Gouraud-interpolated.
+    // Sun specular and the diffuse sum per vertex, on the MCNR normal: clamped here, then
+    // Gouraud-interpolated.
     let n = normalize(world_normal);
-    let l = -normalize(wow_light.light_sun.xyz); // to-light (the sun travels along +light_sun)
-    let v = normalize(view.world_position.xyz - out.world_position.xyz); // to-eye (local viewer)
-    let h = normalize(l + v);
-    let ndoth = max(dot(n, h), 0.0);
-    out.specular = clamp(wow_light.light_spec.rgb * pow(ndoth, wow_light.light_spec.w), vec3<f32>(0.0), vec3<f32>(1.0));
-
-    // The whole diffuse sum on the MCNR normal, clamped per vertex: ambient, sun N·L, and the
-    // chunk's three nearest point lights with their over-gamut colours raw.
-    let ndotl = max(dot(n, l), 0.0);
-    let points = point_light_sum(out.world_position.xyz, n, mcnk_cell_anchor(out.world_position.xyz));
-    out.primary = clamp(
-        wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl + points,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
+    out.specular = sun_sheen(out.world_position.xyz, n);
+    out.primary = diffuse_sum(out.world_position.xyz, n);
+#ifdef WOW_ENH_PIXEL_LIGHT
+    out.world_normal = n;
+#endif
     return out;
 }
 
@@ -205,7 +222,15 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     specmask = mix(specmask, s2.a, a.g);
     specmask = mix(specmask, s3.a, a.b);
 
+#ifdef WOW_ENH_PIXEL_LIGHT
+    // Fork enhancement: both sums at the pixel, on the interpolated normal.
+    let px_n = normalize(in.world_normal);
+    let primary = diffuse_sum(in.world_position.xyz, px_n);
+    let specular = sun_sheen(in.world_position.xyz, px_n);
+#else
     let primary = in.primary;
+    let specular = in.specular;
+#endif
 
     // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through
     // `terrainp_s.bls`, which reads the MCSH bit from the blend texture's alpha (1 lit, 0 shadowed)
@@ -221,7 +246,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     //   diffuse  = tex · primary · (0.3·shadow + 0.7)   (a flat −30% in shadow, no tint)
     //   specular = sheen · mask · shadow                 (none in shadow)
     let diffuse_term = color * primary * (0.3 * shadow_lit + 0.7);
-    let spec_term = in.specular * specmask * shadow_lit;
+    let spec_term = specular * specmask * shadow_lit;
     var tuned = clamp(diffuse_term + spec_term, vec3<f32>(0.0), vec3<f32>(1.0));
 
     // Gamma-space GL_LINEAR fog on planar eye-Z, as the reference computes `fogcoord`, not radial

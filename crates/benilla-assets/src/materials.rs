@@ -287,6 +287,16 @@ impl MaterialExtension for WowModelExt {
                 ds.depth_write_enabled = true;
             }
         }
+        // Fork enhancement: the light law runs per pixel.
+        if benilla_enhanced::pixel_light() {
+            descriptor
+                .vertex
+                .shader_defs
+                .push("WOW_ENH_PIXEL_LIGHT".into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_PIXEL_LIGHT".into());
+            }
+        }
         // Fork enhancement: an alpha-tested batch's edge becomes multisample coverage. The
         // depth-prime twin keeps its discard: it writes no colour, so no alpha.
         if key.mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
@@ -452,6 +462,25 @@ impl MaterialExtension for TerrainExtension {
     }
     fn fragment_shader() -> ShaderRef {
         "embedded://benilla_assets/shaders/terrain.wgsl".into()
+    }
+
+    // Fork enhancement: the light law runs per pixel.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if benilla_enhanced::pixel_light() {
+            descriptor
+                .vertex
+                .shader_defs
+                .push("WOW_ENH_PIXEL_LIGHT".into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_PIXEL_LIGHT".into());
+            }
+        }
+        Ok(())
     }
 }
 

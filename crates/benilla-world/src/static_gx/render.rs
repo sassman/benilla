@@ -310,6 +310,10 @@ fn prepare_static_gx(
                 if cutout {
                     defs.push(ShaderDefVal::from("GX_CUTOUT"));
                 }
+                // Fork enhancement: the light law runs per pixel.
+                if benilla_enhanced::pixel_light() {
+                    defs.push(ShaderDefVal::from("WOW_ENH_PIXEL_LIGHT"));
+                }
                 // Fork enhancement: the cutout's edge becomes multisample coverage.
                 let coverage = cutout && msaa.samples() > 1 && benilla_enhanced::cutout_coverage();
                 if coverage {

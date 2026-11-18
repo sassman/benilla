@@ -230,7 +230,25 @@ struct GxVsOut {
     // The lit colour from `vertex_light`, clamped at the vertex and interpolated.
     @location(4) primary: vec3<f32>,
     @location(5) color: vec4<f32>,
+#ifdef WOW_ENH_PIXEL_LIGHT
+    // Fork enhancement: the light law's inputs, for the per-pixel light.
+    @location(1) normal: vec3<f32>,
+    @location(6) @interpolate(flat) anchor: vec3<f32>,
+#endif
 }
+
+#ifdef WOW_ENH_PIXEL_LIGHT
+// Fork enhancement: the vertex stage's light law at one pixel, on the interpolated normal.
+fn enh_pixel_primary(vs: GxVsOut) -> vec3<f32> {
+    let n = wow_normalize(vs.normal);
+    var lit = vec4<f32>(0.0);
+    if ((vs.word & (WORD_WMO | WORD_INTERIOR)) == 0u) {
+        lit = point_light_sum(vs.world_position.xyz, n, vs.anchor);
+    }
+    let vc = select(vec4<f32>(1.0), vs.color, (vs.word & WORD_HAS_VC) != 0u);
+    return vertex_light(n, lit, vc, vs.word);
+}
+#endif
 
 @vertex
 fn vertex(v: GxVertex) -> GxVsOut {
@@ -244,6 +262,10 @@ fn vertex(v: GxVertex) -> GxVsOut {
         out.word = v.word;
         out.primary = vec3<f32>(0.0);
         out.color = vec4<f32>(1.0);
+#ifdef WOW_ENH_PIXEL_LIGHT
+        out.normal = vec3<f32>(0.0);
+        out.anchor = vec3<f32>(0.0);
+#endif
         return out;
     }
     // Camera-relative for f32 precision: the recentred vertex plus (cell origin - camera).
@@ -271,11 +293,25 @@ fn vertex(v: GxVertex) -> GxVsOut {
     // A colour-less batch takes a constant 1.0 (WORD_HAS_VC).
     let vc = select(vec4<f32>(1.0), v.color, (v.word & WORD_HAS_VC) != 0u);
     out.primary = vertex_light(v.normal, point_lit, vc, v.word);
+#ifdef WOW_ENH_PIXEL_LIGHT
+    out.normal = v.normal;
+    out.anchor = v.anchor;
+#endif
     return out;
 }
 
 @fragment
-fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
+#ifdef WOW_ENH_PIXEL_LIGHT
+fn fragment(vs_in: GxVsOut) -> @location(0) vec4<f32>
+#else
+fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
+#endif
+{
+#ifdef WOW_ENH_PIXEL_LIGHT
+    // Fork enhancement: `primary` is relit here; everything below reads it as the reference does.
+    var in = vs_in;
+    in.primary = enh_pixel_primary(vs_in);
+#endif
     // The hard farclip wall: per-pixel planar eye-Z, the same plane as the entity path.
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
     if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {

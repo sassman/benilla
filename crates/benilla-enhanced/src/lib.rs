@@ -16,3 +16,12 @@ pub fn cutout_coverage() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     on(&ON, "WOW_ENH_A2C")
 }
+
+/// `WOW_ENH_PIXEL_LIGHT=1`: the terrain, model and static-world light sums run per pixel on the
+/// interpolated normal, where the reference lights per vertex and interpolates the clamped colour
+/// (GL T&L, `Model2.bls`'s `oD0`). Point lights and the terrain sheen gain their true shape; the
+/// sun's diffuse hardly moves, being near linear in the normal.
+pub fn pixel_light() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on(&ON, "WOW_ENH_PIXEL_LIGHT")
+}

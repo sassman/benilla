@@ -147,6 +147,10 @@ struct WowVsOut {
 #endif
     // Stage 1's coordinate, generated or the vertex's UV set 1; (0, 0) without a stage 1.
     @location(11) stage1_uv: vec2<f32>,
+#ifdef WOW_ENH_PIXEL_LIGHT
+    // Fork enhancement: the SH-probe slot the vertex stage resolved, for the per-pixel light.
+    @location(12) @interpolate(flat) probe_slot: u32,
+#endif
 }
 
 // The generated environment coordinate of `Model2.bls` (its programs for a stage whose coordinate
@@ -649,11 +653,44 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     let probe_slot = ((raw_tag & 0x3fffffffu) >> 6u) & 0x1fffu;
 #endif
     out.primary = vertex_light(out.world_normal, point_lit, vcol, probe_slot, raw_tag);
+#ifdef WOW_ENH_PIXEL_LIGHT
+    out.probe_slot = probe_slot;
+#endif
     return out;
 }
 
+#ifdef WOW_ENH_PIXEL_LIGHT
+// Fork enhancement: the vertex stage's light law at one pixel, on the interpolated normal.
+fn enh_pixel_primary(vs: WowVsOut) -> vec3<f32> {
+    let n = wow_normalize(vs.world_normal);
+    var lit = vec4<f32>(0.0);
+    if (m.model_flags.x < 0.5 && m.model_flags.z < 0.5) {
+        var anchor = mesh_functions::get_world_from_local(vs.instance_index)[3].xyz;
+        if (m.clutter_fade.w > 0.5) {
+            anchor = mcnk_cell_anchor(vs.world_position.xyz);
+        }
+        lit = point_light_sum(vs.world_position.xyz, n, anchor);
+    }
+    var vcol = vec4<f32>(1.0);
+#ifdef VERTEX_COLORS
+    vcol = vs.color;
+#endif
+    return vertex_light(n, lit, vcol, vs.probe_slot, mesh_functions::get_tag(vs.instance_index));
+}
+#endif
+
 @fragment
-fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
+#ifdef WOW_ENH_PIXEL_LIGHT
+fn fragment(vs_in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut
+#else
+fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut
+#endif
+{
+#ifdef WOW_ENH_PIXEL_LIGHT
+    // Fork enhancement: `primary` is relit here; everything below reads it as the reference does.
+    var in = vs_in;
+    in.primary = enh_pixel_primary(vs_in);
+#endif
     // The UI model tile's cell clip: the reference gives each `<Model>` pane its widget rect as the
     // viewport; our panes share an atlas, so the tile passes its cell as a mat-anim row
     // (`anim_slots.w`, `[min.x, min.y, max.x, max.y]` in atlas texels) and this is the scissor.

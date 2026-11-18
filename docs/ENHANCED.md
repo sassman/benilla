@@ -17,14 +17,18 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-01-msaa` | 4x multisampling | `WOW_MSAA=4` | silhouettes against the sky; cutout textures stay jagged |
 | `enhanced-02-aniso` | 16x anisotropic filtering | `WOW_ANISO=16` | ground and walls seen at a flat angle |
 | `enhanced-03-a2c` | cutout edges as multisample coverage | `WOW_ENH_A2C=1` | needles, leaves, grass, fence tops; thin blades get slightly lighter |
+| `enhanced-04-pixel-light` | light sums per pixel, not per vertex | `WOW_ENH_PIXEL_LIGHT=1` | torch and fire light on nearby surfaces, the lit side of tree crowns; sunlit ground hardly moves |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost is not measured for any of them yet (`WOW_GPU_MS=1` is the instrument).
 
+Besides the live shots, a shader change is checked on the server-less captures (`WOW_CAPTURE`),
+which repeat byte for byte: the same scenario with the switches off must diff 0.000 against the
+build before the change, so the default frame stays the reference's. Iteration 4: 0.000 off;
+MAE 0.50 (`water-noon`) and 0.38 (`felwood-night`) on.
+
 ## Next, ready to build
 
-- **Per-pixel lighting**: the light sum of `terrain.wgsl` and `wow_model.wgsl` moves from the
-  vertex to the fragment stage.
 - **Colour grading**: a curve in the FFXGlow combine.
 
 ## Roadmap to unblock
@@ -36,7 +40,7 @@ depth and shadow pass that runs benilla's vertex stages (sun shadows, ambient oc
 
 benilla lights with the reference's own maths and has no Bevy light in the scene.
 
-1. Per-pixel lighting, so a shadow darkens the sun's share only.
+1. Per-pixel lighting, so a shadow darkens the sun's share only. Done: iteration 4.
 2. A Bevy `DirectionalLight` that follows benilla's sun direction and renders a shadow map.
 3. A shadow pass that runs benilla's skinning and alpha test.
 4. The shadow map read in the terrain and model shaders; blob and MCSH shadows off while it is on.
@@ -63,7 +67,7 @@ The 1.12 textures are colour only, so this waits on generated maps.
    pack folder outside the install and outside git.
 2. A texture override: a pack file loads in place of the install's.
 3. Tangents, which the 1.12 meshes lack: derived in the shader first, computed at load if needed.
-4. Per-pixel lighting with a roughness-driven specular term.
+4. A roughness-driven specular term on the per-pixel lighting of iteration 4.
 
 Steps 1 and 2 alone give sharper textures up close with no lighting change.
 
