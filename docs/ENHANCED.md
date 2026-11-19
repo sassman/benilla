@@ -23,6 +23,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-07-water-blob` | water takes the sun shadow; the blob shadow goes where the sun shadow replaces it | part of `WOW_ENH_SUN_SHADOW` | water under trees and banks; the ground at a character's feet |
 | `enhanced-08-shadow-tuning` | shadows fade out at night; strength knobs | `WOW_ENH_SHADOW_STRENGTH`, `WOW_ENH_SHADOW_WATER` (0..1, default 1), `WOW_ENH_SHADOW_NIGHT=1` | the night frame is the reference's again; shaded ground and water at a lower strength |
 | `enhanced-09-static-fast` | static scenery back on its fast path while shadows are on | part of `WOW_ENH_SUN_SHADOW` | nothing: the frame matches iteration 8; CPU time per frame drops |
+| `enhanced-10-grade` | a contrast curve and a saturation scale on the final frame | `WOW_ENH_GRADE=1`, `WOW_ENH_GRADE_CONTRAST` (0..1, default 0.25), `WOW_ENH_GRADE_SATURATION` (0..2, default 1.15) | the whole frame: deeper darks, fuller colour; the night gets darker |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -48,7 +49,8 @@ a rerun came back identical, so that capture is not strictly byte-repeatable. It
 0.000 off; at the defaults `water-noon` is 0.000 against iteration 7 and `felwood-night` 0.000
 against the frame with per-pixel light alone (1832 pixels differ). Iteration 9: 0.000 off; with
 shadows on, MAE 0.002 (`water-noon`, 15600 pixels) and 0.000 (`felwood-night`) against the same
-build on the entity path (`WOW_STATIC_GX=0`).
+build on the entity path (`WOW_STATIC_GX=0`). Iteration 10: 0.000 off and 0.000 with shadows
+but no grade; the grade at its defaults moves every pixel, MAE 6.23 and 6.19.
 
 ## Sun shadows as built (iteration 5)
 
@@ -103,9 +105,14 @@ Open, each a later iteration:
 - **Magma, slime and WMO interior pools** are unlit in the reference and take no shadow.
 - **The strength defaults are untuned**: 1.0 until judged in play.
 
-## Next, ready to build
+## The colour grade as built (iteration 10)
 
-- **Colour grading**: a curve in the FFXGlow combine.
+The FFXGlow combine (`ffx_glow.wgsl`, `combine_out`) is the last step every 3D view passes, on
+gamma bytes. The grade sits at its exit: each channel moves `contrast` of the way onto a
+smoothstep S-curve, then the colour moves `saturation` times its distance from its own grey. The
+amounts reach the shader as defs in thousandths, so the combine's uniform keeps its reference
+shape. It grades the glue screens' 3D scenes too, since they share the combine; the UI is drawn
+after it and is not graded. The defaults are a first guess, untuned.
 
 ## Roadmap to unblock
 
