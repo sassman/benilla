@@ -19,7 +19,8 @@ use bevy::reflect::TypePath;
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
-    alpha_array_image, layer_array_image, layer_tex_size, pack_layers, shadow_array_image, RawLayer,
+    alpha_array_image, layer_array_image, layer_tex_size, pack_layers, pack_normal_layers,
+    shadow_array_image, RawLayer,
 };
 
 /// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
@@ -33,6 +34,10 @@ pub struct AdtTile {
     pub alpha_array: Handle<Image>,
     /// `texture_2d_array` of per-chunk MCSH baked shadow maps.
     pub shadow_array: Handle<Image>,
+    /// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated normal maps,
+    /// layer-parallel to `layer_array` (neutral where the pack has none); `None` with the
+    /// switches off, and nothing is read or built.
+    pub normal_array: Option<Handle<Image>>,
     /// M2 doodad placements (raw WoW coords).
     pub doodads: Vec<Doodad>,
     /// WMO building placements (raw WoW coords).
@@ -149,6 +154,10 @@ impl AssetLoader for AdtLoader {
         // once the whole tile is read.
         let mut layers: Vec<RawLayer> = Vec::new();
         let mut layer_index: HashMap<String, u32> = HashMap::new();
+        // Fork enhancement: the pack's generated normal maps, one chain per layer, parallel to
+        // `layers`; `None` with the switches off, and no pack path is probed.
+        let mut normal_chains: Option<Vec<Option<benilla_formats::BlpMipChain>>> =
+            benilla_enhanced::normal_maps().then(Vec::new);
 
         let mut alpha_buf: Vec<u8> = Vec::new();
         let mut alpha_count = 0u32;
@@ -168,9 +177,13 @@ impl AssetLoader for AdtLoader {
                 let key = normalize_path(name);
                 li[slot] = if let Some(&i) = layer_index.get(&key) {
                     i
-                } else if let Some(layer) = read_layer(ctx, &key).await {
+                } else if let Some((layer, resolved)) = read_layer(ctx, &key).await {
                     // +1: index 0 is the fallback layer, which is not in `layers`.
                     let index = layers.len() as u32 + 1;
+                    if let Some(normals) = normal_chains.as_mut() {
+                        // Keyed on the name that resolved, so an `_s` layer takes `_s_n`.
+                        normals.push(crate::texture_pack::pack_normal_chain(&resolved));
+                    }
                     layers.push(layer);
                     layer_index.insert(key, index);
                     index
@@ -227,12 +240,18 @@ impl AssetLoader for AdtLoader {
         let layer_array = layer_array_image(layer_tex_size(), layer_count, packed);
         let alpha_array = alpha_array_image(ALPHA_MAP_SIZE, alpha_count, alpha_buf);
         let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
+        let normal_array = normal_chains.map(|chains| {
+            let image =
+                layer_array_image(layer_tex_size(), layer_count, pack_normal_layers(chains));
+            ctx.add_labeled_asset("normal_array".to_string(), image)
+        });
 
         Ok(AdtTile {
             shading,
             layer_array: ctx.add_labeled_asset("layer_array".to_string(), layer_array),
             alpha_array: ctx.add_labeled_asset("alpha_array".to_string(), alpha_array),
             shadow_array: ctx.add_labeled_asset("shadow_array".to_string(), shadow_array),
+            normal_array,
             doodads: tile.doodads,
             wmos: tile.wmos,
             chunks: tile.chunks,
@@ -244,22 +263,26 @@ impl AssetLoader for AdtLoader {
     }
 }
 
-/// Read a layer texture with its blocks intact, preferring the `_s` specular variant (sheen mask in
-/// alpha); the base BLP alone is flagged `matte`.
-async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<RawLayer> {
+/// Read a layer texture with its blocks intact, preferring the `_s` specular variant (sheen mask
+/// in alpha); the base BLP alone is flagged `matte`. Also returns the name that resolved it,
+/// which the pack's generated `_n` normal map keys on.
+async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<(RawLayer, String)> {
     if let Some(spec) = key.strip_suffix(".blp").map(|stem| format!("{stem}_s.blp")) {
         if let Ok(bytes) = ctx.read_asset_bytes(mpq_url(&spec)).await {
             if let Some(chain) = layer_chain(&bytes) {
-                return Some(RawLayer {
-                    chain,
-                    matte: false,
-                });
+                return Some((
+                    RawLayer {
+                        chain,
+                        matte: false,
+                    },
+                    spec,
+                ));
             }
         }
     }
     let bytes = ctx.read_asset_bytes(mpq_url(key)).await.ok()?;
     let chain = layer_chain(&bytes)?;
-    Some(RawLayer { chain, matte: true })
+    Some((RawLayer { chain, matte: true }, key.to_string()))
 }
 
 /// A layer file's chain: the texture pack serves a PNG under the `.blp` path

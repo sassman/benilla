@@ -142,8 +142,9 @@ struct GxRun {
 /// A region's assembled GPU state, cached until its bake (mesh handle) changes.
 struct GxCellGpu {
     mesh: AssetId<Mesh>,
-    /// One bind group per pool class the region's items touch: (pool class, bind group).
-    bind_groups: Vec<(u16, BindGroup)>,
+    /// One bind group per (albedo, normal-map) pool-class pair the region's items touch; the
+    /// second class mirrors the first with the pack's normal maps off.
+    bind_groups: Vec<((u16, u16), BindGroup)>,
     record_table: Buffer,
     #[allow(dead_code)] // held alive for the bind groups that reference it
     cell_uniform: Buffer,
@@ -163,6 +164,13 @@ struct GxGpuCache {
     wmos: HashMap<Entity, GxCellGpu>,
     props: HashMap<Entity, GxCellGpu>,
 }
+
+/// Fork enhancement (`benilla_enhanced::normal_maps`): each albedo image's pack normal map,
+/// probed once by the albedo's asset path. `Some` holds the handle so the render asset stays
+/// resident; `None` records that the pack has no map (or the load failed), so neither probe nor
+/// load repeats. Reset with the pool on a map change.
+#[derive(Resource, Default)]
+struct GxNormalMaps(HashMap<AssetId<Image>, Option<Handle<Image>>>);
 
 #[derive(Resource)]
 struct GxPipelines {
@@ -189,21 +197,43 @@ fn init_pipelines(mut commands: Commands, render_device: Res<RenderDevice>) {
             ),
         ),
     );
-    let cell_layout = BindGroupLayoutDescriptor::new(
-        "static_gx_cell_layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::VERTEX_FRAGMENT,
-            (
-                // origin (xyz) + pad
-                uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
-                // the per-item record table
-                storage_buffer_read_only_sized(false, None),
-                texture_2d_array(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                sampler(SamplerBindingType::Filtering),
+    // Fork enhancement: with the pack's normal maps on the layout grows a second texture array;
+    // untouched otherwise, so the off path binds byte for byte what it always did.
+    let cell_layout = if benilla_enhanced::normal_maps() {
+        BindGroupLayoutDescriptor::new(
+            "static_gx_cell_layout",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::VERTEX_FRAGMENT,
+                (
+                    // origin (xyz) + pad
+                    uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
+                    // the per-item record table
+                    storage_buffer_read_only_sized(false, None),
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    sampler(SamplerBindingType::Filtering),
+                    // the pack's normal maps, pooled like the albedo
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ),
             ),
-        ),
-    );
+        )
+    } else {
+        BindGroupLayoutDescriptor::new(
+            "static_gx_cell_layout",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::VERTEX_FRAGMENT,
+                (
+                    // origin (xyz) + pad
+                    uniform_buffer_sized(false, Some(std::num::NonZero::new(16).unwrap())),
+                    // the per-item record table
+                    storage_buffer_read_only_sized(false, None),
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    sampler(SamplerBindingType::Filtering),
+                ),
+            ),
+        )
+    };
     // Repeat and clamp samplers, picked by the vertex word's wrap bits since a shared array has no
     // per-layer address mode. Mip filter and anisotropy come from `benilla_assets::tex_filter`,
     // the policy the reference applies to every texture from `[0x835250]`/`[0x835254]`. A
@@ -289,6 +319,7 @@ fn prepare_static_gx(
     gx: Res<GxWorld>,
     mut cache: ResMut<GxGpuCache>,
     mut pool: ResMut<GxTexturePool>,
+    mut normals: ResMut<GxNormalMaps>,
     mut pipes: ResMut<GxPipelines>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
@@ -328,6 +359,11 @@ fn prepare_static_gx(
                         "ENH_BUMP_STRENGTH".into(),
                         (strength * 1000.0).round() as u32,
                     ));
+                    // Fork enhancement: the pack's generated maps replace the guess on items
+                    // that have one.
+                    if benilla_enhanced::normal_maps() {
+                        defs.push(ShaderDefVal::from("WOW_ENH_NORMAL_MAP"));
+                    }
                 }
                 // Fork enhancement: the cutout's edge becomes multisample coverage.
                 let coverage = cutout && msaa.samples() > 1 && benilla_enhanced::cutout_coverage();
@@ -393,6 +429,7 @@ fn prepare_static_gx(
         if !pool.is_empty() {
             *pool = GxTexturePool::default();
         }
+        normals.0.clear();
         cache.cells.clear();
         cache.wmos.clear();
         cache.props.clear();
@@ -422,10 +459,12 @@ fn prepare_static_gx(
                 if let Some(gpu) = assemble_region(
                     draw,
                     &mut pool,
+                    &mut normals,
                     &pipes,
                     &pipeline_cache,
                     &render_device,
                     &render_queue,
+                    &asset_server,
                     &images,
                 ) {
                     cache.cells.insert(*cell, gpu);
@@ -441,10 +480,12 @@ fn prepare_static_gx(
                 if let Some(gpu) = assemble_region(
                     draw,
                     &mut pool,
+                    &mut normals,
                     &pipes,
                     &pipeline_cache,
                     &render_device,
                     &render_queue,
+                    &asset_server,
                     &images,
                 ) {
                     cache.props.insert(*entity, gpu);
@@ -462,10 +503,12 @@ fn prepare_static_gx(
         if let Some(gpu) = assemble_region(
             draw,
             &mut pool,
+            &mut normals,
             &pipes,
             &pipeline_cache,
             &render_device,
             &render_queue,
+            &asset_server,
             &images,
         ) {
             cache.wmos.insert(*entity, gpu);
@@ -483,10 +526,12 @@ fn prepare_static_gx(
                     assemble_region(
                         draw,
                         &mut pool,
+                        &mut normals,
                         &pipes,
                         &pipeline_cache,
                         &render_device,
                         &render_queue,
+                        &asset_server,
                         &images,
                     )
                 })
@@ -576,18 +621,26 @@ fn prepare_static_gx(
 
 /// Assemble one region's GPU state against the shared pool; `None`, and undrawn this frame, while
 /// any member texture is not resident (slots already assigned stay assigned).
+#[allow(clippy::too_many_arguments)] // the render world's loose pieces, threaded once per region
 fn assemble_region(
     draw: &GxCellDraw,
     pool: &mut GxTexturePool,
+    normals: &mut GxNormalMaps,
     pipes: &GxPipelines,
     pipeline_cache: &PipelineCache,
     render_device: &RenderDevice,
     render_queue: &RenderQueue,
+    asset_server: &AssetServer,
     images: &RenderAssets<GpuImage>,
 ) -> Option<GxCellGpu> {
     // Each item's pool slot, deduped by texture id; untextured items take the white class.
     let mut white: Option<u16> = None;
     let mut item_class_layer: Vec<(u16, u16)> = Vec::with_capacity(draw.draws.len());
+    // Fork enhancement (`benilla_enhanced::normal_maps`): each item's pack normal map as
+    // (class, layer, has one); empty with the maps off. An item without one binds the white
+    // class, whose sample the shader drops for the brightness guess.
+    let maps_on = benilla_enhanced::normal_maps();
+    let mut item_normal: Vec<(u16, u16, bool)> = Vec::new();
     for item in &draw.draws {
         item_class_layer.push(match item.texture {
             Some(tex) => pool.assign(tex, images.get(tex)?, render_device),
@@ -596,17 +649,48 @@ fn assemble_region(
                 (w, 0)
             }
         });
+        if maps_on {
+            let handle: Option<Handle<Image>> = item
+                .texture
+                .and_then(|tex| normal_handle(normals, asset_server, tex));
+            item_normal.push(match handle {
+                Some(handle) => match images.get(handle.id()) {
+                    Some(g) => {
+                        let (c, l) = pool.assign(handle.id(), g, render_device);
+                        (c, l, true)
+                    }
+                    // A map that will not load falls back to the guess rather than wedging the
+                    // region; one still loading keeps the region waiting, like a member texture.
+                    None if load_failed(asset_server, &handle) => {
+                        normals.0.insert(item.texture.unwrap(), None);
+                        let w =
+                            *white.get_or_insert_with(|| pool.white(render_device, render_queue));
+                        (w, 0, false)
+                    }
+                    None => return None,
+                },
+                None => {
+                    let w = *white.get_or_insert_with(|| pool.white(render_device, render_queue));
+                    (w, 0, false)
+                }
+            });
+        }
     }
     // The per-item record table, indexed by the word's low bits: [layer, batch-order nudge, SIDN,
     // flags]. Flags: bit 0 the kill bit, re-synced by revision (hence COPY_DST); bits 1..=13 the
-    // probe slot, 13 bits being `MAX_PROP_PROBES` exactly.
+    // probe slot, 13 bits being `MAX_PROP_PROBES` exactly. With the pack's normal maps on, column
+    // x also carries the map's layer (bits 16..=30) and "has one" (bit 31); the shader masks
+    // under the same def.
     let records: Vec<[u32; 4]> = draw
         .draws
         .iter()
         .enumerate()
         .map(|(i, item)| {
+            let normal_bits = item_normal.get(i).map_or(0, |&(_, l, has)| {
+                (u32::from(l) << 16) | (u32::from(has) << 31)
+            });
             [
-                u32::from(item_class_layer[i].1),
+                u32::from(item_class_layer[i].1) | normal_bits,
                 u32::from(item.order),
                 u32::from(item.sidn[0])
                     | (u32::from(item.sidn[1]) << 8)
@@ -625,26 +709,43 @@ fn assemble_region(
         contents: bytemuck::cast_slice(&[draw.origin.x, draw.origin.y, draw.origin.z, 0.0f32]),
         usage: BufferUsages::UNIFORM,
     });
-    // One bind group per distinct pool class the region touches.
+    // One bind group per distinct pool-class pair the region touches; the normal class mirrors
+    // the albedo one with the maps off, so the dedup key stays one class.
     let cell_layout = pipeline_cache.get_bind_group_layout(&pipes.cell_layout);
-    let mut bind_groups: Vec<(u16, BindGroup)> = Vec::new();
+    let mut bind_groups: Vec<((u16, u16), BindGroup)> = Vec::new();
     let mut item_slot: Vec<u16> = Vec::with_capacity(draw.draws.len());
-    for &(class, _) in &item_class_layer {
-        let slot = match bind_groups.iter().position(|(c, _)| *c == class) {
+    for (i, &(class, _)) in item_class_layer.iter().enumerate() {
+        let nclass = item_normal.get(i).map_or(class, |&(c, ..)| c);
+        let slot = match bind_groups.iter().position(|(k, _)| *k == (class, nclass)) {
             Some(s) => s,
             None => {
-                let bg = render_device.create_bind_group(
-                    "static_gx_cell",
-                    &cell_layout,
-                    &BindGroupEntries::sequential((
-                        cell_uniform.as_entire_binding(),
-                        record_table.as_entire_binding(),
-                        pool.view(class),
-                        &pipes.sampler,
-                        &pipes.sampler_clamp,
-                    )),
-                );
-                bind_groups.push((class, bg));
+                let bg = if maps_on {
+                    render_device.create_bind_group(
+                        "static_gx_cell",
+                        &cell_layout,
+                        &BindGroupEntries::sequential((
+                            cell_uniform.as_entire_binding(),
+                            record_table.as_entire_binding(),
+                            pool.view(class),
+                            &pipes.sampler,
+                            &pipes.sampler_clamp,
+                            pool.view(nclass),
+                        )),
+                    )
+                } else {
+                    render_device.create_bind_group(
+                        "static_gx_cell",
+                        &cell_layout,
+                        &BindGroupEntries::sequential((
+                            cell_uniform.as_entire_binding(),
+                            record_table.as_entire_binding(),
+                            pool.view(class),
+                            &pipes.sampler,
+                            &pipes.sampler_clamp,
+                        )),
+                    )
+                };
+                bind_groups.push(((class, nclass), bg));
                 bind_groups.len() - 1
             }
         };
@@ -663,6 +764,34 @@ fn assemble_region(
         // Empty, so the first fog sync always writes.
         fog_applied: Vec::new(),
     })
+}
+
+/// The pack normal map for the albedo image `tex`, probed once: the albedo's asset path names
+/// the `_n` sibling (`benilla_assets::pack_normal_url`), loaded through the same BLP route the
+/// pack serves it on. `None`: no path, or the pack holds no map.
+fn normal_handle(
+    normals: &mut GxNormalMaps,
+    asset_server: &AssetServer,
+    tex: AssetId<Image>,
+) -> Option<Handle<Image>> {
+    normals
+        .0
+        .entry(tex)
+        .or_insert_with(|| {
+            asset_server
+                .get_path(tex)
+                .and_then(|p| benilla_assets::pack_normal_url(p.path().to_str()?))
+                .map(|url| asset_server.load(url))
+        })
+        .clone()
+}
+
+/// Whether a load ended in failure, the one state that will never become a `GpuImage`.
+fn load_failed(asset_server: &AssetServer, handle: &Handle<Image>) -> bool {
+    matches!(
+        asset_server.get_load_state(handle.id()),
+        Some(bevy::asset::LoadState::Failed(_))
+    )
 }
 
 /// Coalesce adjacent live items sharing (slot, bucket, group) into draw runs; a killed item is
@@ -879,6 +1008,7 @@ pub(super) fn build(app: &mut App) {
     render_app
         .init_resource::<GxGpuCache>()
         .init_resource::<GxTexturePool>()
+        .init_resource::<GxNormalMaps>()
         .add_systems(bevy::render::RenderStartup, init_pipelines)
         .add_systems(
             Render,

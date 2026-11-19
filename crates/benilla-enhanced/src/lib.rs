@@ -175,6 +175,14 @@ pub fn shadow_debug() -> bool {
     on(&ON, "WOW_ENH_SHADOW_DEBUG")
 }
 
+/// The generated-maps handshake (`docs/ENHANCED_ASSETS.md`): with [`texture_pack`] naming a dir
+/// and [`bump`] on, the pack's `<stem>_n.png` normal maps replace the bump's brightness guess on
+/// the surfaces it covers. No switch of its own: the pack brings the maps, the bump knob turns
+/// relief on and scales it.
+pub fn normal_maps() -> bool {
+    bump().is_some() && texture_pack().is_some()
+}
+
 /// `WOW_ENH_TEXTURE_PACK=<dir>`: a texture present under `<dir>` as a PNG at its archive path
 /// (`Tileset/Durotar/DurotarDirt.png`) loads in place of the install's BLP, on both read routes
 /// (`docs/ENHANCED_ASSETS.md`, "The override"). Unset or empty, no pack path is ever probed.

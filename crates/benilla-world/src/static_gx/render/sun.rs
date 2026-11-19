@@ -122,6 +122,11 @@ pub(super) fn queue_casters(
             if !unclipped {
                 defs.push(ShaderDefVal::from("GX_CLAMP_DEPTH"));
             }
+            // Fork enhancement: with the pack's normal maps on, the record's x column packs the
+            // map layer into its high bits; the caster must mask the albedo layer the same way.
+            if benilla_enhanced::normal_maps() {
+                defs.push(ShaderDefVal::from("WOW_ENH_NORMAL_MAP"));
+            }
             let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some(
                     format!(

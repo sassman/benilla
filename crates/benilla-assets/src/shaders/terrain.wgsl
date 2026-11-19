@@ -23,6 +23,9 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var splat_samp: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(110) var shadow_array: texture_2d_array<f32>;
+// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated normal maps, parallel
+// to `layer_array`; bevy's fallback with the maps off, read only under WOW_ENH_NORMAL_MAP.
+@group(#{MATERIAL_BIND_GROUP}) @binding(111) var normal_array: texture_2d_array<f32>;
 
 // Per-tile Vec4 uniforms, packed into one buffer (binding 106); the field order must match the Rust
 // `TerrainExtension`. params.x = layer tiling factor; yzw unused.
@@ -184,6 +187,31 @@ fn enh_bump(n: vec3<f32>, P: vec3<f32>, h: f32) -> vec3<f32> {
 }
 #endif
 
+#ifdef WOW_ENH_NORMAL_MAP
+// Fork enhancement (`docs/ENHANCED_ASSETS.md`): the pack's generated tangent-space map `m`,
+// applied on the same tangent-free path as `enh_bump`: the frame comes from screen-space
+// derivatives of the position and the sampling UV (Schüler, "Normal Mapping Without Precomputed
+// Tangents"), so the 1.12 meshes still carry none. The generator writes green up the image while
+// the derived bitangent runs down it (+v), so y flips. The one strength knob scales the tangent
+// tilt, as it scales the guess's height.
+fn enh_map_normal(n: vec3<f32>, P: vec3<f32>, uv: vec2<f32>, m: vec3<f32>) -> vec3<f32> {
+    let dpx = dpdx(P);
+    let dpy = dpdy(P);
+    let duvx = dpdx(uv);
+    let duvy = dpdy(uv);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let t = r1 * duvx.x + r2 * duvy.x;
+    let b = r1 * duvx.y + r2 * duvy.y;
+    let det2 = max(dot(t, t), dot(b, b));
+    let strength = f32(#{ENH_BUMP_STRENGTH}) / 1000.0;
+    let bumped = (t * m.x - b * m.y) * (strength * inverseSqrt(max(det2, 1e-20))) + n * m.z;
+    let len2 = dot(bumped, bumped);
+    // A degenerate footprint (a pixel edge-on to its surface) keeps the smooth normal.
+    return select(n, bumped * inverseSqrt(max(len2, 1e-20)), len2 > 1e-20 && det2 > 1e-20);
+}
+#endif
+
 @vertex
 fn vertex(in: Vertex) -> TerrainVsOut {
     var out: TerrainVsOut;
@@ -251,11 +279,32 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
 #ifdef WOW_ENH_PIXEL_LIGHT
     // Fork enhancement: both sums at the pixel, on the interpolated normal.
 #ifdef WOW_ENH_BUMP
-    let px_n = enh_bump(
-        normalize(in.world_normal),
+    let smooth_n = normalize(in.world_normal);
+    var px_n = enh_bump(
+        smooth_n,
         in.world_position.xyz,
         dot(color, vec3<f32>(0.299, 0.587, 0.114)),
     );
+#ifdef WOW_ENH_NORMAL_MAP
+    // The pack's generated maps, blended with the colour's splat weights; the blended alpha is
+    // the layers' availability (0 on the neutral fill), so ground mixing a mapped and an unmapped
+    // layer fades between the map and the guess above.
+    let n0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias);
+    let n1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias);
+    let n2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias);
+    let n3 = textureSampleBias(normal_array, splat_samp, tiled, li.w, view.mip_bias);
+    var nm = n0;
+    nm = mix(nm, n1, a.r);
+    nm = mix(nm, n2, a.g);
+    nm = mix(nm, n3, a.b);
+    let mapped_n = enh_map_normal(
+        smooth_n,
+        in.world_position.xyz,
+        tiled,
+        nm.rgb * 2.0 - vec3<f32>(1.0),
+    );
+    px_n = normalize(mix(px_n, mapped_n, nm.a));
+#endif
 #else
     let px_n = normalize(in.world_normal);
 #endif

@@ -45,6 +45,34 @@ pub(crate) fn pack_chain(name: &str) -> Option<BlpMipChain> {
     png_chain(&pack_bytes(name)?)
 }
 
+/// The pack-relative stem of the generated normal map beside `name`'s diffuse:
+/// `scripts/enhance-textures/normals.py` writes `<stem>_n.png` next to each pack PNG.
+fn normal_stem(name: &str) -> Option<String> {
+    let rel = pack_relative(name)?;
+    Some(format!("{}_n", rel.strip_suffix(".png")?))
+}
+
+/// The generated normal map beside `name`'s diffuse as a mip chain, or `None`: the switch off,
+/// the request no texture, or the pack holds no map. Read straight off the pack dir, never the
+/// archives, which hold no `_n` files.
+pub(crate) fn pack_normal_chain(name: &str) -> Option<BlpMipChain> {
+    let dir = benilla_enhanced::texture_pack()?;
+    let stem = normal_stem(name)?;
+    png_chain(&std::fs::read(dir.join(format!("{stem}.png"))).ok()?)
+}
+
+/// The `mpq://` URL under which the pack serves `name`'s generated normal map, or `None`: the
+/// switch off, `name` no texture, or no such map in the pack. The URL ends `.blp` so the BLP
+/// loader takes it and [`pack_bytes`] maps it back to the `_n.png`; only the pack can answer it.
+/// `name` is the diffuse's asset path without its source prefix, sampler marker and all.
+pub fn pack_normal_url(name: &str) -> Option<String> {
+    let dir = benilla_enhanced::texture_pack()?;
+    let stem = normal_stem(name)?;
+    dir.join(format!("{stem}.png"))
+        .is_file()
+        .then(|| format!("mpq://{stem}.blp"))
+}
+
 /// The PNG file signature; a BLP (`BLP2`) or TGA can never start with it.
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
@@ -131,12 +159,37 @@ mod tests {
     }
 
     /// With the switch unset, no request yields pack bytes: the off-default read path is the
-    /// archive chain's alone.
+    /// archive chain's alone. The `_n` probes touch nothing either.
     #[test]
     fn an_unset_switch_serves_nothing() {
         assert!(benilla_enhanced::texture_pack().is_none());
         assert_eq!(pack_bytes("tileset/durotar/durotardirt.blp"), None);
         assert!(pack_chain("tileset\\durotar\\durotardirt.blp").is_none());
+        assert!(pack_normal_chain("tileset/durotar/durotardirt.blp").is_none());
+        assert_eq!(pack_normal_url("tileset/durotar/durotardirt.blp"), None);
+    }
+
+    /// A texture request's generated normal map sits beside its diffuse as `<stem>_n`, the `_s`
+    /// variant keeping its own suffix; a non-texture has none.
+    #[test]
+    fn a_normal_map_keys_on_its_diffuse_stem() {
+        for (raw, stem) in [
+            (
+                "tileset/durotar/durotardirt.blp",
+                "tileset/durotar/durotardirt_n",
+            ),
+            (
+                "tileset\\durotar\\DurotarDirt_s.BLP",
+                "tileset/durotar/durotardirt_s_n",
+            ),
+            (
+                "tileset/durotar/durotardirt@cc.blp",
+                "tileset/durotar/durotardirt_n",
+            ),
+        ] {
+            assert_eq!(normal_stem(raw).as_deref(), Some(stem), "{raw}");
+        }
+        assert_eq!(normal_stem("creature/wolf/wolf.m2"), None);
     }
 
     /// A PNG decodes to a full RGBA chain; BLP and TGA bytes are not sniffed as one.

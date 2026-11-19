@@ -47,6 +47,11 @@ struct GxCell {
 // Repeat and clamp model-albedo samplers: trilinear, aniso 8, the same as the entity path's.
 @group(1) @binding(3) var samp_repeat: sampler;
 @group(1) @binding(4) var samp_clamp: sampler;
+#ifdef WOW_ENH_NORMAL_MAP
+// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated normal maps, pooled
+// like the albedo; items without one bind the white class and the shader drops the sample.
+@group(1) @binding(5) var normal_array: texture_2d_array<f32>;
+#endif
 
 // Vertex word bits; keep in sync with static_gx/mod.rs WORD_*.
 const WORD_WRAP_X: u32 = 65536u;    // 1 << 16
@@ -364,6 +369,33 @@ fn enh_bump(n: vec3<f32>, P: vec3<f32>, h: f32) -> vec3<f32> {
 }
 #endif
 
+#ifdef WOW_ENH_BUMP
+#ifdef WOW_ENH_NORMAL_MAP
+// Fork enhancement (`docs/ENHANCED_ASSETS.md`): the pack's generated tangent-space map `m`,
+// applied on the same tangent-free path as `enh_bump`; copies terrain.wgsl's, as the light
+// prefix above copies wow_model.wgsl's. The frame comes from screen-space derivatives of the
+// position and the sampling UV (Schüler, "Normal Mapping Without Precomputed Tangents"). The
+// generator writes green up the image while the derived bitangent runs down it (+v), so y flips.
+// The one strength knob scales the tangent tilt, as it scales the guess's height.
+fn enh_map_normal(n: vec3<f32>, P: vec3<f32>, uv: vec2<f32>, m: vec3<f32>) -> vec3<f32> {
+    let dpx = dpdx(P);
+    let dpy = dpdy(P);
+    let duvx = dpdx(uv);
+    let duvy = dpdy(uv);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let t = r1 * duvx.x + r2 * duvy.x;
+    let b = r1 * duvx.y + r2 * duvy.y;
+    let det2 = max(dot(t, t), dot(b, b));
+    let strength = f32(#{ENH_BUMP_STRENGTH}) / 1000.0;
+    let bumped = (t * m.x - b * m.y) * (strength * inverseSqrt(max(det2, 1e-20))) + n * m.z;
+    let len2 = dot(bumped, bumped);
+    // A degenerate footprint (a pixel edge-on to its surface) keeps the smooth normal.
+    return select(n, bumped * inverseSqrt(max(len2, 1e-20)), len2 > 1e-20 && det2 > 1e-20);
+}
+#endif
+#endif
+
 #ifdef WOW_ENH_PIXEL_LIGHT
 // Fork enhancement: the vertex stage's light law at one pixel, on the normal `n`.
 fn enh_pixel_primary(vs: GxVsOut, n: vec3<f32>) -> vec3<f32> {
@@ -458,7 +490,12 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
     let textured = (in.word & WORD_TEXTURED) != 0u;
     let wrap_x = (in.word & WORD_WRAP_X) != 0u;
     let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
+#ifdef WOW_ENH_NORMAL_MAP
+    // Record x packs the normal-map layer into its high bits; the albedo layer is the low 16.
+    let layer = select(0, i32(recs[in.word & 0xffffu].x & 0xffffu), textured);
+#else
     let layer = select(0, i32(recs[in.word & 0xffffu].x), textured);
+#endif
     let dims = vec2<f32>(textureDimensions(tex_array).xy);
     let inset = 0.5 / dims;
     var uv_mixed = in.uv;
@@ -484,14 +521,35 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
     }
 #ifdef WOW_ENH_BUMP
     // Fork enhancement: the relight waits for the texel, whose brightness tilts the normal.
-    in.primary = enh_pixel_primary(
-        vs_in,
-        enh_bump(
-            wow_normalize(vs_in.normal),
-            vs_in.world_position.xyz,
-            dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114)),
-        ),
+    let smooth_n = wow_normalize(vs_in.normal);
+    var px_n = enh_bump(
+        smooth_n,
+        vs_in.world_position.xyz,
+        dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114)),
     );
+#ifdef WOW_ENH_NORMAL_MAP
+    // The pack's generated map replaces the guess on an item that has one (record x bit 31). The
+    // sample runs unconditionally for uniform control flow; `uv_mixed` stands in for the albedo's
+    // exact sampler choice, which a normal map does not need to half-texel precision.
+    let nrec = recs[in.word & 0xffffu].x;
+    let nm = textureSampleBias(
+        normal_array,
+        samp_repeat,
+        uv_mixed,
+        i32((nrec >> 16u) & 0x7fffu),
+        view.mip_bias,
+    );
+    let mapped_n = enh_map_normal(
+        smooth_n,
+        vs_in.world_position.xyz,
+        uv_mixed,
+        nm.rgb * 2.0 - vec3<f32>(1.0),
+    );
+    if ((nrec & 0x80000000u) != 0u) {
+        px_n = mapped_n;
+    }
+#endif
+    in.primary = enh_pixel_primary(vs_in, px_n);
 #endif
     var coverage = 1.0;
 #ifdef GX_CUTOUT
@@ -582,7 +640,12 @@ fn caster_vertex(v: GxVertex) -> GxCasterOut {
 @fragment
 fn caster_fragment(in: GxCasterOut) {
     let textured = (in.word & WORD_TEXTURED) != 0u;
+#ifdef WOW_ENH_NORMAL_MAP
+    // Record x packs the normal-map layer into its high bits; the albedo layer is the low 16.
+    let layer = select(0, i32(recs[in.word & 0xffffu].x & 0xffffu), textured);
+#else
     let layer = select(0, i32(recs[in.word & 0xffffu].x), textured);
+#endif
     // One sampler serves: a card's alpha edge does not sit on its wrap seam. Mipped like the
     // entity path's caster, so a placement casts the same on either path.
     let alpha = textureSample(tex_array, samp_repeat, in.uv, layer).a;

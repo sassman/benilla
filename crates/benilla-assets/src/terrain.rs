@@ -192,6 +192,31 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
     }
 }
 
+/// The flat tangent normal (0, 0, 1) as RGB; alpha 0 marks "no pack map", the weight the shader
+/// mixes the brightness guess back in by.
+pub(crate) const NORMAL_NEUTRAL: [u8; 4] = [128, 128, 255, 0];
+
+/// Fork enhancement (`benilla_enhanced::normal_maps`): the tile's generated normal maps as a
+/// second array, layer-parallel to the colour one so the shader reuses the vertex indices. A
+/// layer the pack has no map for fills neutral; a pack map decodes opaque, so the blended alpha
+/// is the per-pixel availability. Always decoded RGBA8: the maps are PNGs, never blocks.
+pub(crate) fn pack_normal_layers(chains: Vec<Option<BlpMipChain>>) -> PackedLayers {
+    let fb = solid_layer_chain(NORMAL_NEUTRAL);
+    let mip_count = fb.mip_count;
+    let mut data = fb.chain;
+    for chain in chains {
+        match chain {
+            Some(c) => data.extend_from_slice(&chain_to_layer(c, layer_tex_size()).chain),
+            None => data.extend_from_slice(&solid_layer_chain(NORMAL_NEUTRAL).chain),
+        }
+    }
+    PackedLayers {
+        data,
+        format: color_format(),
+        mip_count,
+    }
+}
+
 /// Bytes of one layer's array level in `form`, shared by the check, the packer and the fallback.
 fn form_level_bytes(form: BlpTexels, level: u32) -> usize {
     let w = (layer_tex_size() >> level).max(1);
@@ -566,6 +591,46 @@ mod tests {
         assert!(
             sheened.iter().skip(3).step_by(4).all(|&a| a == 200),
             "a layer that found its `_s` variant keeps the authored mask"
+        );
+    }
+
+    /// A layer the pack has no map for packs the neutral tangent normal at alpha 0; one with a
+    /// map keeps the decoded texels, whose alpha (opaque PNG) is the availability the shader
+    /// blends by.
+    #[test]
+    fn a_missing_normal_map_packs_the_neutral_fill() {
+        let mut real = synthetic_chain(256, 9);
+        for level in &mut real.mips {
+            for px in level.as_chunks_mut::<4>().0 {
+                *px = [10, 20, 250, 255];
+            }
+        }
+        let packed = pack_normal_layers(vec![None, Some(real)]);
+        assert_eq!(packed.format, color_format());
+        assert_eq!(packed.mip_count, LAYER_MIP_COUNT);
+        let per_layer = mip_chain_byte_size(LAYER_TEX_SIZE, LAYER_MIP_COUNT);
+        // The fallback layer 0 plus the two chains.
+        assert_eq!(packed.data.len(), 3 * per_layer);
+        for (name, range) in [
+            ("fallback", 0..per_layer),
+            ("missing", per_layer..2 * per_layer),
+        ] {
+            assert!(
+                packed.data[range]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| *px == NORMAL_NEUTRAL),
+                "the {name} layer is the neutral normal at alpha 0"
+            );
+        }
+        assert!(
+            packed.data[2 * per_layer..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| *px == [10, 20, 250, 255]),
+            "a pack map's texels go in verbatim, opaque"
         );
     }
 
