@@ -25,6 +25,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-09-static-fast` | static scenery back on its fast path while shadows are on | part of `WOW_ENH_SUN_SHADOW` | nothing: the frame matches iteration 8; CPU time per frame drops |
 | `enhanced-10-grade` | a contrast curve and a saturation scale on the final frame | `WOW_ENH_GRADE=1`, `WOW_ENH_GRADE_CONTRAST` (0..1, default 0.25), `WOW_ENH_GRADE_SATURATION` (0..2, default 1.15) | the whole frame: deeper darks, fuller colour; the night gets darker |
 | `enhanced-11-ao` | screen-space ambient occlusion on the opaque world | `WOW_ENH_AO=1`, `WOW_ENH_AO_STRENGTH` (0..1, default 0.7) | door frames, beams, where props and characters meet the ground, the base of grass tufts |
+| `enhanced-12-shafts` | sunlight scattered in the air, off the sun's shadow map | `WOW_ENH_SHAFTS=1`, `WOW_ENH_SHAFTS_STRENGTH` (0..2, default 0.7); needs `WOW_ENH_SUN_SHADOW` | looking towards the sun under trees: a warm haze the shadows cut into; away from the sun nearly nothing |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -53,6 +54,8 @@ shadows on, MAE 0.002 (`water-noon`, 15600 pixels) and 0.000 (`felwood-night`) a
 build on the entity path (`WOW_STATIC_GX=0`). Iteration 10: 0.000 off and 0.000 with shadows
 but no grade; the grade at its defaults moves every pixel, MAE 6.23 and 6.19. Iteration 11: 0.000 off; MAE
 0.22 on both scenarios with the whole stack on, all of it in creases and at contact lines.
+Iteration 12: 0.000 off; `water-noon` MAE 5.03 against shadows alone, `felwood-night` 0.000, the
+day share being 0 at night.
 
 ## Sun shadows as built (iteration 5)
 
@@ -140,10 +143,36 @@ Open:
   get a narrower band than their distance asks for.
 - **No GPU timing**: the pass is two full-screen draws, the gather with 17 depth reads per pixel.
 
+## Light shafts as built (iteration 12)
+
+Bevy's volumetric fog was not used: it lights a fog volume by bevy's own light and would lay a
+second fog over the reference's. `benilla_world::enhanced_shafts` is a pass of our own:
+
+- **Where**: after the blended pass, on the world camera only, so the air in front of water is
+  lit too.
+- **Gather** (`enh_shafts.wgsl`): each pixel's view ray is marched in 16 steps from the eye to the
+  scene's depth, at most 140 yd, and each step asks the sun's shadow map whether the sun reaches
+  it. The lit share is weighted by a forward-scattering phase function, so the effect lives
+  towards the sun.
+- **Composite**: a depth-aware 4x4 blur, added in the sun's colour (`light_diffuse`) times the
+  day share, so there are none at night.
+
+Open:
+
+- **It is haze as much as shafts.** Lit air brightens everywhere towards the sun; distinct beams
+  show only where shade cuts that air, under trees and beside buildings. In open country it is a
+  warm veil.
+- **It follows the lighting sun**, which the reference keeps between 20 and 37 degrees up all
+  day, not the visible sun disc; near dawn and dusk the two disagree.
+- **Dense forest zones show little**: under a closed canopy no air is lit (checked at Camp
+  Mojache and Splintertree Post).
+- **No GPU timing**: 16 shadow-map reads per pixel at full resolution; half resolution is the
+  obvious saving.
+
 ## Roadmap to unblock
 
-Sun shadows (iterations 5-9), the colour grade (10) and ambient occlusion (11) are in. Normal
-maps wait on generated textures; light shafts and water reflections each need a pass of our own.
+Sun shadows (iterations 5-9), the colour grade (10), ambient occlusion (11) and light shafts (12)
+are in. Normal maps wait on generated textures; water reflections need a pass of our own.
 
 ### Normal maps and PBR materials
 
@@ -159,11 +188,6 @@ Steps 1 and 2 alone give sharper textures up close with no lighting change.
 
 Expected: strong on brick, stone, bark and plate under a moving light; risky on hand-painted
 textures with painted shading, which can end up lit twice. Only as good as the generated maps.
-
-### Light shafts
-
-Bevy's volumetric fog needs a shadow-mapped light, which iteration 5 provides; benilla's own
-distance fog has to be reconciled with it.
 
 ### Water reflections
 
