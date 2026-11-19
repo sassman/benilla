@@ -26,6 +26,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-10-grade` | a contrast curve and a saturation scale on the final frame | `WOW_ENH_GRADE=1`, `WOW_ENH_GRADE_CONTRAST` (0..1, default 0.25), `WOW_ENH_GRADE_SATURATION` (0..2, default 1.15) | the whole frame: deeper darks, fuller colour; the night gets darker |
 | `enhanced-11-ao` | screen-space ambient occlusion on the opaque world | `WOW_ENH_AO=1`, `WOW_ENH_AO_STRENGTH` (0..1, default 0.7) | door frames, beams, where props and characters meet the ground, the base of grass tufts |
 | `enhanced-12-shafts` | sunlight scattered in the air, off the sun's shadow map | `WOW_ENH_SHAFTS=1`, `WOW_ENH_SHAFTS_STRENGTH` (0..2, default 0.7); needs `WOW_ENH_SUN_SHADOW` | looking towards the sun under trees: a warm haze the shadows cut into; away from the sun nearly nothing |
+| `enhanced-13-bump` | relief on ground and static scenery from the textures' own brightness | `WOW_ENH_BUMP=1`, `WOW_ENH_BUMP_STRENGTH` (0..3, default 1) | roots, cobbles and bark under a light: the painted detail catches it |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -55,7 +56,8 @@ build on the entity path (`WOW_STATIC_GX=0`). Iteration 10: 0.000 off and 0.000 
 but no grade; the grade at its defaults moves every pixel, MAE 6.23 and 6.19. Iteration 11: 0.000 off; MAE
 0.22 on both scenarios with the whole stack on, all of it in creases and at contact lines.
 Iteration 12: 0.000 off; `water-noon` MAE 5.03 against shadows alone, `felwood-night` 0.000, the
-day share being 0 at night.
+day share being 0 at night. Iteration 13: 0.000 off and 0.000 with shadows but no relief; with
+it, MAE 0.40 (`water-noon`) and 2.26 (`felwood-night`, whose floor is all roots).
 
 ## Sun shadows as built (iteration 5)
 
@@ -169,6 +171,25 @@ Open:
 - **No GPU timing**: 16 shadow-map reads per pixel at full resolution; half resolution is the
   obvious saving.
 
+## Relief as built (iteration 13)
+
+The stand-in for normal maps that needs no new textures. `enh_bump` (in `terrain.wgsl` and
+`static_gx.wgsl`) reads a texel's brightness as a height and tilts the lit normal down its slope,
+from screen-space derivatives of the height and the position (Mikkelsen's unparametrized bump
+mapping), so the 1.12 meshes need no tangents. It feeds the per-pixel light of iteration 4, so
+the sun, point lights, the terrain sheen and the shadow bias all read the tilted normal.
+
+- **Where**: the ground and the static world on its fast path. Characters, creatures and
+  anything on the entity path (`wow_model.wgsl`) stay smooth: painted skin and cloth emboss
+  badly, and a placement in its fade band is too far away for relief to show.
+- **What it cannot do**: brightness is not height. A dark stain reads as a pit and a painted
+  highlight as a ridge. It works where the painter shaded relief (roots, cobbles, bark, brick)
+  and misleads where the texture carries a pattern (a banner, a rug).
+- **No roughness**: it changes where light falls, not how shiny a surface is.
+
+Generated normal maps (below) would replace the height guess with real data; the lighting side
+they need is this iteration's.
+
 ## Roadmap to unblock
 
 Sun shadows (iterations 5-9), the colour grade (10), ambient occlusion (11) and light shafts (12)
@@ -181,7 +202,8 @@ The 1.12 textures are colour only, so this waits on generated maps.
 1. An offline tool: extract, upscale, generate a normal and a roughness map per texture, into a
    pack folder outside the install and outside git.
 2. A texture override: a pack file loads in place of the install's.
-3. Tangents, which the 1.12 meshes lack: derived in the shader first, computed at load if needed.
+3. The map sampled in place of iteration 13's brightness slope; the tangent-free derivation
+   there carries over.
 4. A roughness-driven specular term on the per-pixel lighting of iteration 4.
 
 Steps 1 and 2 alone give sharper textures up close with no lighting change.
