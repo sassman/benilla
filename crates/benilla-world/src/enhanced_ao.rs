@@ -215,9 +215,10 @@ fn prepare_ao(
             &render_device,
             TextureDescriptor {
                 label: Some("enh_ao"),
+                // Half the scene's size, rounded up so the last scene row and column have a texel.
                 size: Extent3d {
-                    width: view.viewport.z,
-                    height: view.viewport.w,
+                    width: view.viewport.z.div_ceil(2),
+                    height: view.viewport.w.div_ceil(2),
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,

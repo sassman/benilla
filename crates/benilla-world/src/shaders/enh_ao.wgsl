@@ -1,8 +1,9 @@
 // Fork enhancement (`benilla_enhanced::ambient_occlusion`): screen-space ambient occlusion. The
 // reference has none. Two passes, both full screen:
-//   gather:    the scene depth to an occlusion factor per pixel (the Scalable Ambient Obscurance
-//              estimator, McGuire et al. 2012), normals rebuilt from depth
-//   composite: a depth-aware 4x4 blur of that factor, multiplied onto the scene colour
+//   gather:    at half resolution, the scene depth to an occlusion factor (the Scalable Ambient
+//              Obscurance estimator, McGuire et al. 2012), normals rebuilt from depth
+//   composite: the four nearest factors, weighted by depth, multiplied onto the scene colour
+// The gather is the cost, 17 depth reads a pixel, so it runs on a quarter of the pixels.
 // It runs after the opaque pass and before the blended one, so water, particles and glows are not
 // darkened. Bevy's own SSAO is not used: it refuses multisampling and feeds only bevy's lighting.
 
@@ -29,7 +30,8 @@ const TURNS: f32 = 7.0;
 const FADE_START: f32 = 45.0;
 const FADE_END: f32 = 75.0;
 
-// The view-space position of a pixel off the depth buffer; far behind the eye for the sky.
+// The view-space position of a full-resolution pixel off the depth buffer; far behind the eye for
+// the sky.
 fn view_pos(px: vec2<i32>) -> vec3<f32> {
     let dims = vec2<i32>(textureDimensions(depth_tex));
     let c = clamp(px, vec2<i32>(0), dims - vec2<i32>(1));
@@ -46,7 +48,9 @@ fn view_pos(px: vec2<i32>) -> vec3<f32> {
 #ifndef AO_COMPOSITE
 @fragment
 fn fs_gather(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let px = vec2<i32>(in.position.xy);
+    // This target is half the scene's size: its pixel `half` stands for scene pixel `2 * half`.
+    let half = vec2<i32>(in.position.xy);
+    let px = half * 2;
     let P = view_pos(px);
     let eye_z = -P.z;
     if (eye_z > FADE_END) {
@@ -72,9 +76,9 @@ fn fs_gather(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if (r_px < 2.0) {
         return vec4<f32>(1.0);
     }
-    // A 4x4-periodic rotation, which the composite's 4x4 blur averages out exactly.
-    let cell = vec2<u32>(px) & vec2<u32>(3u);
-    let phase = f32(cell.x + cell.y * 4u) * (6.2831853 / 16.0) * 5.0;
+    // A 2x2-periodic rotation, which the composite's four taps average out.
+    let cell = vec2<u32>(half) & vec2<u32>(1u);
+    let phase = f32(cell.x + cell.y * 2u) * (6.2831853 / 4.0);
     // The bias keeps a flat surface from occluding itself where depth precision runs out.
     let bias = 0.015 + 0.0015 * eye_z;
     let r2 = RADIUS * RADIUS;
@@ -99,19 +103,21 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.position.xy);
     let dims = vec2<i32>(textureDimensions(ao_tex));
     let z0 = view_pos(px).z;
-    // Neighbours across a depth edge do not blur in: occlusion stays on its own surface.
+    // The four half-resolution factors around this pixel. One across a depth edge does not
+    // count: occlusion stays on its own surface.
     let reach = 0.2 + 0.03 * abs(z0);
+    let base = (px + vec2<i32>(1)) / 2 - vec2<i32>(1);
     var sum = 0.0;
     var weight = 0.0;
-    for (var y = -2; y < 2; y = y + 1) {
-        for (var x = -2; x < 2; x = x + 1) {
-            let q = clamp(px + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
-            let w = max(1.0 - abs(view_pos(q).z - z0) / reach, 0.0);
+    for (var y = 0; y < 2; y = y + 1) {
+        for (var x = 0; x < 2; x = x + 1) {
+            let q = clamp(base + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
+            let w = max(1.0 - abs(view_pos(q * 2).z - z0) / reach, 0.0);
             sum += textureLoad(ao_tex, q, 0).r * w;
             weight += w;
         }
     }
-    var ao = textureLoad(ao_tex, clamp(px, vec2<i32>(0), dims - vec2<i32>(1)), 0).r;
+    var ao = textureLoad(ao_tex, clamp(px / 2, vec2<i32>(0), dims - vec2<i32>(1)), 0).r;
     if (weight > 0.0) {
         ao = sum / weight;
     }

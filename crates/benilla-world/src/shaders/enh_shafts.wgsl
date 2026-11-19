@@ -1,9 +1,10 @@
 // Fork enhancement (`benilla_enhanced::light_shafts`): sunlight scattered in the air, so the
 // shadows the sun's map holds show as shafts between lit and shaded air. The reference has none.
 // Two passes, both full screen:
-//   gather:    a march from the eye to the scene's depth, counting how much of the ray the sun
-//              reaches, weighted by how nearly the ray looks into the sun
-//   composite: a depth-aware 4x4 blur of that amount, added in the sun's colour
+//   gather:    at half resolution, a march from the eye to the scene's depth, counting how much
+//              of the ray the sun reaches, weighted by how nearly the ray looks into the sun
+//   composite: the four nearest amounts, weighted by depth, added in the sun's colour
+// The gather is the cost, 16 shadow-map reads a pixel, so it runs on a quarter of the pixels.
 // It runs after the blended pass, so water carries shafts too. Bevy's volumetric fog is not used:
 // it lights a fog volume by bevy's own light and would stack a second fog on the reference's.
 
@@ -41,7 +42,7 @@ const FORWARD: f32 = 0.6;
 // the target's eight bits would band it.
 const GAIN: f32 = 3.0;
 
-// View-space position and whether the pixel is sky.
+// View-space position of a full-resolution pixel, and whether it is sky.
 fn view_pos(px: vec2<i32>) -> vec4<f32> {
     let dims = vec2<i32>(textureDimensions(depth_tex));
     let c = clamp(px, vec2<i32>(0), dims - vec2<i32>(1));
@@ -84,14 +85,15 @@ fn fs_gather(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if (lights.n_directional_lights == 0u) {
         return vec4<f32>(0.0);
     }
-    let px = vec2<i32>(in.position.xy);
-    let P = view_pos(px);
+    // This target is half the scene's size: its pixel `half` stands for scene pixel `2 * half`.
+    let half = vec2<i32>(in.position.xy);
+    let P = view_pos(half * 2);
     let dist = length(P.xyz);
     let dir_view = P.xyz / max(dist, 1.0e-4);
     let len = min(mix(dist, REACH, P.w), REACH);
-    // A 4x4-periodic start offset, which the composite's 4x4 blur averages out exactly.
-    let cell = vec2<u32>(px) & vec2<u32>(3u);
-    let jitter = (f32((cell.x + cell.y * 4u) * 7u % 16u) + 0.5) / 16.0;
+    // A 2x2-periodic start offset, which the composite's four taps average out.
+    let cell = vec2<u32>(half) & vec2<u32>(1u);
+    let jitter = (f32((cell.x + cell.y * 2u) * 3u % 4u) + 0.5) / 4.0;
     let world_from_view = view.world_from_view;
     var lit = 0.0;
     for (var i = 0; i < STEPS; i = i + 1) {
@@ -115,19 +117,21 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.position.xy);
     let dims = vec2<i32>(textureDimensions(shaft_tex));
     let z0 = view_pos(px).z;
-    // Neighbours across a depth edge do not blur in, or a near trunk would glow at its rim.
+    // The four half-resolution amounts around this pixel. One across a depth edge does not
+    // count, or a near trunk would glow at its rim.
     let reach = 0.5 + 0.1 * abs(z0);
+    let base = (px + vec2<i32>(1)) / 2 - vec2<i32>(1);
     var sum = 0.0;
     var weight = 0.0;
-    for (var y = -2; y < 2; y = y + 1) {
-        for (var x = -2; x < 2; x = x + 1) {
-            let q = clamp(px + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
-            let w = max(1.0 - abs(view_pos(q).z - z0) / reach, 0.0);
+    for (var y = 0; y < 2; y = y + 1) {
+        for (var x = 0; x < 2; x = x + 1) {
+            let q = clamp(base + vec2<i32>(x, y), vec2<i32>(0), dims - vec2<i32>(1));
+            let w = max(1.0 - abs(view_pos(q * 2).z - z0) / reach, 0.0);
             sum += textureLoad(shaft_tex, q, 0).r * w;
             weight += w;
         }
     }
-    var amount = textureLoad(shaft_tex, clamp(px, vec2<i32>(0), dims - vec2<i32>(1)), 0).r;
+    var amount = textureLoad(shaft_tex, clamp(px / 2, vec2<i32>(0), dims - vec2<i32>(1)), 0).r;
     if (weight > 0.0) {
         amount = sum / weight;
     }
