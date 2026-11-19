@@ -21,6 +21,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-05-sun-shadow` | sun shadows from a cascaded shadow map | `WOW_ENH_SUN_SHADOW=1` | ground under trees and buildings, lit and shaded sides of trunks and props |
 | `enhanced-06-skinned-shadow` | rigged models cast the pose they are drawn in | part of `WOW_ENH_SUN_SHADOW` | a character's shadow from above: arms, head, the gap between arm and body |
 | `enhanced-07-water-blob` | water takes the sun shadow; the blob shadow goes where the sun shadow replaces it | part of `WOW_ENH_SUN_SHADOW` | water under trees and banks; the ground at a character's feet |
+| `enhanced-08-shadow-tuning` | shadows fade out at night; strength knobs | `WOW_ENH_SHADOW_STRENGTH`, `WOW_ENH_SHADOW_WATER` (0..1, default 1), `WOW_ENH_SHADOW_NIGHT=1` | the night frame is the reference's again; shaded ground and water at a lower strength |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -35,7 +36,9 @@ build before the change, so the default frame stays the reference's. Iteration 4
 MAE 0.50 (`water-noon`) and 0.38 (`felwood-night`) on. Iteration 5: 0.000 off; MAE 3.12 and 7.25
 against iteration 4. Iteration 7: 0.000 off; MAE 5.50 and 2.08 against iteration 6, all of it on
 the water. One `water-noon` run with the switches off came back with a single pixel off by 9 and
-a rerun came back identical, so that capture is not strictly byte-repeatable.
+a rerun came back identical, so that capture is not strictly byte-repeatable. Iteration 8:
+0.000 off; at the defaults `water-noon` is 0.000 against iteration 7 and `felwood-night` 0.000
+against the frame with per-pixel light alone (1832 pixels differ).
 
 ## Sun shadows as built (iteration 5)
 
@@ -60,6 +63,12 @@ depth swatch, so shaded water turns clearly darker and bluer than lit water. The
 law, where the map draws its real shadow; indoors, and until the anchor resolves, the blob stays.
 A unit standing in a building's shade outdoors therefore has neither.
 
+Iteration 8 made the shade tunable. The shadow sun's colour, which no shader reads as light,
+carries three numbers from `enhanced_sun::aim_sun` to the shaders: the strength on ground and
+models, the strength on liquid, and the day share. The day share is the reference's sun-flare day
+envelope (`0xce9818`); at 0 terrain and models return to the baked MCSH shade, so the night frame
+is the reference's. The strengths default to 1; the frames named "soft" use 0.6 and water 0.5.
+
 Open, each a later iteration:
 
 - **The static world runs on the entity path** while shadows are on (`static_gx` and the doodad
@@ -68,7 +77,7 @@ Open, each a later iteration:
 - **Shaded water is strong**: the reference's water law has no softer shadow term to borrow, so
   the step from lit to shaded water is the full sun term. A strength factor is the knob.
 - **Magma, slime and WMO interior pools** are unlit in the reference and take no shadow.
-- **Shadows follow the lighting sun at night too**, since the reference lights from it all day.
+- **The strength defaults are untuned**: 1.0 until judged in play.
 
 ## Next, ready to build
 
