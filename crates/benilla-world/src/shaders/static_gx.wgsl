@@ -396,6 +396,24 @@ fn enh_map_normal(n: vec3<f32>, P: vec3<f32>, uv: vec2<f32>, m: vec3<f32>) -> ve
 #endif
 #endif
 
+#ifdef WOW_ENH_SPECULAR
+// Fork enhancement (`benilla_enhanced::specular`): the sun's highlight at P on the tilted normal
+// `n`. The reference gives one to the ground alone; this is that law (`terrain.wgsl`'s
+// `sun_sheen`: row-9 colour, exponent `light_spec.w`, local viewer) on the static world. A
+// shadowed pixel takes none, nor a face turned from the sun, and it fades out at night with the
+// shadow map, since the reference's lighting sun never sets.
+fn enh_specular(P: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let l = -normalize(wow_light.light_sun.xyz);
+    let v = normalize(view.world_position - P);
+    let ndoth = max(dot(n, normalize(l + v)), 0.0);
+    var reach = step(0.0, dot(n, l));
+#ifdef WOW_ENH_SUN_SHADOW
+    reach *= enh_sun_vis * enh_map_law;
+#endif
+    return wow_light.light_spec.rgb * (pow(ndoth, wow_light.light_spec.w) * reach);
+}
+#endif
+
 #ifdef WOW_ENH_PIXEL_LIGHT
 // Fork enhancement: the vertex stage's light law at one pixel, on the normal `n`.
 fn enh_pixel_primary(vs: GxVsOut, n: vec3<f32>) -> vec3<f32> {
@@ -589,6 +607,16 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
     if ((in.word & WORD_UNLIT) != 0u) {
         rgb = folded;
     }
+#ifdef WOW_ENH_SPECULAR
+    // Fork enhancement: the sun's highlight, outdoors and on lit batches only. With no gloss map
+    // yet, a brighter texel stands for a smoother surface, so dark mortar and bark furrows stay
+    // matt. The strength arrives in thousandths, since a shader def carries no float.
+    if ((in.word & (WORD_INTERIOR | WORD_UNLIT)) == 0u) {
+        let gloss = smoothstep(0.15, 0.7, dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114)));
+        let amount = gloss * f32(#{ENH_SPECULAR_STRENGTH}) / 1000.0;
+        rgb = min(rgb + enh_specular(vs_in.world_position.xyz, px_n) * amount, vec3<f32>(1.0));
+    }
+#endif
     // Planar eye-Z fog; other fog modes belong to blends never admitted here. The interior triple
     // keys on the per-frame record bit, not `WORD_INTERIOR`: the client sets it per group under
     // `[0xca7f00]` (`0x6b5190` for surfaces, `0x6b62e0` for the group's doodads).

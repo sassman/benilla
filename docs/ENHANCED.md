@@ -29,6 +29,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-13-bump` | relief on ground and static scenery from the textures' own brightness | `WOW_ENH_BUMP=1`, `WOW_ENH_BUMP_STRENGTH` (0..3, default 1) | roots, cobbles and bark under a light: the painted detail catches it |
 | `enhanced-14-reflect` | water mirrors what the camera already drew | `WOW_ENH_WATER_REFLECT=1`, `WOW_ENH_WATER_REFLECT_STRENGTH` (0..1, default 1) | water seen at a flat angle: banks, huts, trunks and sky mirrored, moving with the ripples |
 | `enhanced-15-half-res` | ambient occlusion and light shafts gather at half resolution | part of `WOW_ENH_AO` and `WOW_ENH_SHAFTS` | nothing: the frame matches iteration 14; GPU time drops |
+| `enhanced-16-specular` | the ground's sun highlight on the static world too | `WOW_ENH_SPECULAR=1`, `WOW_ENH_SPECULAR_STRENGTH` (0..1, default 0.35); needs `WOW_ENH_BUMP` | rocks, roofs and trunks facing between the sun and the eye: a soft sheen that follows the relief |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -119,6 +120,30 @@ bleeds across an edge. The dither went from a 4x4 to a 2x2 pattern to match the 
   job on the GPU as well, and that case is not reproduced.
 - **Open**: a per-switch GPU time is still a stress inference, not a timer reading; Metal gives
   bevy's pass timers nothing.
+
+## The static world's highlight (iteration 16)
+
+The asset track's generated normal maps (`docs/ENHANCED_ASSETS.md`, `assets-04-normals`) made a
+highlight worth having: the reference gives one to the ground alone (`terrainp_s.bls`'s sheen)
+and nothing to a wall, a roof or a trunk. `enh_specular` in `static_gx.wgsl` is that same law,
+row-9 colour and exponent `light_spec.w`, on the normal iteration 13 tilts, whether by the
+brightness guess or by the pack's map.
+
+- **Where**: the retained static pass, outdoors, on lit batches. Not interiors, not unlit
+  batches, not the entity path, so not characters.
+- **Gated** by the sun's shadow map and its day share: none in shade, none at night.
+- **Gloss** is a stand-in until the pack carries roughness: a brighter texel counts as
+  smoother, so dark mortar and furrows stay matt. A roughness map would replace that one line.
+
+Checked: 0.000 with the switch off, and the whole stack without it matches iteration 15 byte
+for byte; with it MAE 0.11 on `water-noon`, 0.000 on `felwood-night`; with the texture pack on
+`durotar-noon`, 0.60 at strength 1.
+
+Open:
+
+- **A flat low-poly face lights up as one piece.** Without a normal map a facet has one normal,
+  so its highlight is a hard-edged wedge; with the pack's maps it breaks up along the relief.
+- **It follows the lighting sun**, like every sun term here.
 
 ## Sun shadows as built (iteration 5)
 

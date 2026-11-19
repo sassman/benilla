@@ -365,6 +365,15 @@ fn prepare_static_gx(
                         defs.push(ShaderDefVal::from("WOW_ENH_NORMAL_MAP"));
                     }
                 }
+                // Fork enhancement: the ground's sun sheen on the static world too, its
+                // strength in thousandths.
+                if let Some(strength) = benilla_enhanced::specular() {
+                    defs.push(ShaderDefVal::from("WOW_ENH_SPECULAR"));
+                    defs.push(ShaderDefVal::UInt(
+                        "ENH_SPECULAR_STRENGTH".into(),
+                        (strength * 1000.0).round() as u32,
+                    ));
+                }
                 // Fork enhancement: the cutout's edge becomes multisample coverage.
                 let coverage = cutout && msaa.samples() > 1 && benilla_enhanced::cutout_coverage();
                 if coverage {

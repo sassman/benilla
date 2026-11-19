@@ -26,6 +26,23 @@ pub fn pixel_light() -> bool {
     on(&ON, "WOW_ENH_PIXEL_LIGHT") || sun_shadows() || bump().is_some()
 }
 
+/// `WOW_ENH_SPECULAR=1`: a sun highlight on the static world, which the reference gives the
+/// ground alone (`terrainp_s.bls`'s sheen): the same law, row-9 colour and exponent, on the
+/// normal [`bump`] tilts, so it needs that switch and does nothing without it. The value is its
+/// strength, 0 to 1, from `WOW_ENH_SPECULAR_STRENGTH` (0.35 when unset).
+pub fn specular() -> Option<f32> {
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        (on(&ON, "WOW_ENH_SPECULAR") && bump().is_some()).then(|| {
+            std::env::var("WOW_ENH_SPECULAR_STRENGTH")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(0.35, |v| v.clamp(0.0, 1.0))
+        })
+    })
+}
+
 /// `WOW_ENH_BUMP=1`: relief on the ground and the static world from each texel's own brightness,
 /// the stand-in for normal maps the 1.12 textures do not have. Characters and creatures are left
 /// smooth: painted skin and cloth emboss badly. Implies [`pixel_light`], whose normal it tilts.
