@@ -10,6 +10,26 @@ DATA="${WOW_DATA:-$REPO/WoW/Data}"                 # the player's install, read-
 SRC="$REPO/benilla-config/texture-pack-src"       # decoded PNGs + manifest.json
 PACK="$REPO/benilla-config/texture-pack"          # what WOW_ENH_TEXTURE_PACK points at
 MODEL="$REPO/benilla-config/texture-pack-models/4x_foolhardy_Remacri.pth"
+# Remacri denoises fine grain away with the noise (the gravel speckle, the
+# stone-block definition), so the families that live off that grain upscale
+# through Siax (WTFPL), which keeps it, at the price of a faint invented
+# weave on large smooth areas - acceptable on stone, not on painted plaster.
+SHARP_MODEL="$REPO/benilla-config/texture-pack-models/4x_NMKD-Siax_200k.pth"
+
+# The stone and gravel families, as case-insensitive grep -E patterns over
+# pack-relative /-separated paths. Wood, sand, fur and plaster siblings in
+# the same directories stay on the default model.
+SHARP_FAMILIES=(
+  'Tileset/[^/]+/[^/]*(Rock|Road|Gravel|Cracked|Pebble)'  # rock, cobble and cracked-clay tiles
+  'Tileset/Durotar/DurotarDirt(_s)?\.'                    # the gravel-speckle ground; Smooth stays painted
+  'Dungeons/Textures/rock/'                               # rock faces, all of them
+  'Dungeons/Textures/walls/[^/]*WALL_BRKS'                # boulder wall bases
+  'Dungeons/Textures/walls/MM_OGRMR_WALL_0[145]\.'        # stone-block walls; 02/03 are plaster and hide
+  # the orc set's stone-block floors and trims, named singly: their wood,
+  # sand and rug siblings must not catch the weave
+  'Dungeons/Textures/FLOOR/MM_OGRMR_(FLOOR_0[13]|GROUND_01|ROAD_01)\.'
+  'Dungeons/Textures/TRIM/MM_OGRMR_(TRIM_02|ROAD_TRIM_01)\.'
+)
 # A python with scripts/enhance-textures/requirements.txt installed.
 VENV="${BAKE_VENV:-$REPO/scripts/enhance-textures/.venv}"
 
@@ -116,10 +136,21 @@ for internal in selected.read_text().splitlines():
 PY
 
 # 3. Upscale the whole tree into the pack; the pack mirrors the src layout.
+# One pass per model: the sharp families' paths are carved out of the walk
+# first, the default model gets the rest.
 wrap_args=()
 for p in "${WRAP_PREFIXES[@]}"; do wrap_args+=(--wrap-prefix "$p"); done
-"$VENV/bin/python" "$REPO/scripts/enhance-textures/upscale.py" \
-  --model "$MODEL" --in "$SRC" --out "$PACK" "${wrap_args[@]}"
+(cd "$SRC" && find . -name '*.png' | sed 's|^\./||') | sort > "$work/pngs.txt"
+for pat in "${SHARP_FAMILIES[@]}"; do
+  grep -iE "$pat" "$work/pngs.txt" || true
+done | sort -u > "$work/sharp.txt"
+grep -vxFf "$work/sharp.txt" "$work/pngs.txt" > "$work/default.txt" || true
+for split in "$MODEL:default" "$SHARP_MODEL:sharp"; do
+  list="$work/${split##*:}.txt"
+  [ -s "$list" ] || continue
+  "$VENV/bin/python" "$REPO/scripts/enhance-textures/upscale.py" \
+    --model "${split%%:*}" --in "$SRC" --out "$PACK" --only "$list" "${wrap_args[@]}"
+done
 
 baked=$(find "$PACK" -name '*.png' | wc -l | tr -d ' ')
 echo "bake: $listed listed, $extracted extracted, $failed failed, $baked in pack, $((SECONDS - start))s"

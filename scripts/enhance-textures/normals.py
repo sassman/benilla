@@ -76,6 +76,10 @@ def main() -> int:
                     help="texture pack directory, written in place")
     ap.add_argument("--suffix", default="_n",
                     help="appended to each stem for the output file (default _n)")
+    ap.add_argument("--only", metavar="LIST",
+                    help="file of /-separated paths relative to --dir, one per line; "
+                         "the walk keeps only these, so a partial re-bake regenerates "
+                         "just its own maps")
     args = ap.parse_args()
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
@@ -94,6 +98,9 @@ def main() -> int:
     # Maps written by an earlier run end in the suffix and are not sources.
     files = sorted(p for p in in_dir.rglob("*.png")
                    if not p.stem.endswith(args.suffix))
+    if args.only:
+        keep = set(Path(args.only).read_text().splitlines()) - {""}
+        files = [p for p in files if p.relative_to(in_dir).as_posix() in keep]
     if not files:
         raise SystemExit(f"no source .png under {in_dir}")
 

@@ -120,6 +120,10 @@ def main() -> int:
     ap.add_argument("--wrap-prefix", action="append", default=[],
                     help="path prefix (relative to --in, /-separated) whose textures "
                          "tile and get wrap padding, like Tileset/ always does; repeatable")
+    ap.add_argument("--only", metavar="LIST",
+                    help="file of /-separated paths relative to --in, one per line; "
+                         "the walk keeps only these, so one source tree can be split "
+                         "across models")
     args = ap.parse_args()
     wrap_prefixes = tuple(p.lower() for p in ["Tileset/", *args.wrap_prefix])
 
@@ -135,6 +139,9 @@ def main() -> int:
 
     in_dir, out_dir = Path(args.in_dir), Path(args.out_dir)
     files = sorted(p for p in in_dir.rglob("*.png"))
+    if args.only:
+        keep = set(Path(args.only).read_text().splitlines()) - {""}
+        files = [p for p in files if p.relative_to(in_dir).as_posix() in keep]
     if not files:
         raise SystemExit(f"no .png under {in_dir}")
 

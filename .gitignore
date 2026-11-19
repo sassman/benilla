@@ -36,8 +36,9 @@ trace-*.json
 # Claude Code: settings and skills under .claude/ are each person's own.
 /.claude/
 
-# Python bytecode from the `scripts/` tooling.
+# Python bytecode and the bake venv from the `scripts/` tooling.
 __pycache__/
+/scripts/enhance-textures/.venv/
 
 # The vanilla addon corpus the UI engine's real-addon tests read (third-party content): a symlink
 # beside `WoW`, or `BENILLA_ADDON_CORPUS`.
