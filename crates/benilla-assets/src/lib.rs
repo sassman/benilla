@@ -40,6 +40,7 @@ mod wdt;
 pub use adt::{chunk_to_mesh, chunks_to_mesh, AdtLoader, AdtTile, ChunkShading};
 pub use wdt::{WdtIndex, WdtIndexLoader};
 mod blp;
+mod texture_pack;
 mod tga_chain;
 pub use blp::{BlpImageLoader, BlpLoaderSettings, BlpVariant};
 /// Whether this GPU takes WoW's stored DXT blocks, and the chain form that follows.
@@ -146,8 +147,12 @@ impl MpqAssetReader {
             .map_err(|e| AssetReaderError::Io(Arc::new(std::io::Error::other(format!("{e:#}")))))
     }
 
-    /// The bytes of the first of `path`'s candidate archive files that opens.
+    /// The bytes of the first of `path`'s candidate archive files that opens; the texture pack's
+    /// PNG first where the fork's switch names one ([`crate::texture_pack`]).
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, AssetReaderError> {
+        if let Some(bytes) = path.to_str().and_then(texture_pack::pack_bytes) {
+            return Ok(bytes);
+        }
         first_candidate(path, |name| self.read_candidate(name))
     }
 }
@@ -226,6 +231,11 @@ pub struct LooseAssetReader {
 
 impl AssetReader for LooseAssetReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        // The texture pack outranks the loose files too: it reworks what the install resolves,
+        // loose or archived ([`crate::texture_pack`]).
+        if let Some(bytes) = path.to_str().and_then(texture_pack::pack_bytes) {
+            return Ok(VecReader::new(bytes));
+        }
         // The URL holds `/` where the model's name held `\` ([`m2_url`] writes every separator
         // as `/`), so it is turned back for the index.
         let found = first_candidate(path, |name| {

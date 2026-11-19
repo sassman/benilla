@@ -174,3 +174,17 @@ pub fn shadow_debug() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     on(&ON, "WOW_ENH_SHADOW_DEBUG")
 }
+
+/// `WOW_ENH_TEXTURE_PACK=<dir>`: a texture present under `<dir>` as a PNG at its archive path
+/// (`Tileset/Durotar/DurotarDirt.png`) loads in place of the install's BLP, on both read routes
+/// (`docs/ENHANCED_ASSETS.md`, "The override"). Unset or empty, no pack path is ever probed.
+pub fn texture_pack() -> Option<&'static std::path::Path> {
+    static V: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    V.get_or_init(|| {
+        std::env::var("WOW_ENH_TEXTURE_PACK")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    })
+    .as_deref()
+}

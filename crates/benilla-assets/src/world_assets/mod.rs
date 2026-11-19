@@ -672,8 +672,13 @@ impl<T> LockRecover<T> for Mutex<T> {
 
 /// The chain a model texture name resolves to, as `TextureCreate` resolves it (`0x449d90`): the
 /// first of [`sprite_candidates`] that makes a texture ([`makes_texture`]). A `.tga` takes the
-/// levels of the files beside it ([`crate::tga_chain`]).
+/// levels of the files beside it ([`crate::tga_chain`]). The texture pack outranks the archives
+/// ([`crate::texture_pack`]); UI sprites, portraits and emblems never pass here, which keeps the
+/// pack off the UI as `docs/ENHANCED_ASSETS.md` scopes it.
 fn model_texture_chain(chain: &Chain, path: &str) -> Option<benilla_formats::BlpMipChain> {
+    if let Some(packed) = crate::texture_pack::pack_chain(&format!("{}.blp", sprite_key(path))) {
+        return Some(packed);
+    }
     sprite_candidates(path).iter().find_map(|candidate| {
         let bytes = chain.read(candidate).ok()?;
         if !makes_texture(candidate, &bytes) {

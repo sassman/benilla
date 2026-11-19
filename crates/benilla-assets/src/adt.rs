@@ -249,7 +249,7 @@ impl AssetLoader for AdtLoader {
 async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<RawLayer> {
     if let Some(spec) = key.strip_suffix(".blp").map(|stem| format!("{stem}_s.blp")) {
         if let Ok(bytes) = ctx.read_asset_bytes(mpq_url(&spec)).await {
-            if let Ok(chain) = blp_bytes_to_native_chain(&bytes) {
+            if let Some(chain) = layer_chain(&bytes) {
                 return Some(RawLayer {
                     chain,
                     matte: false,
@@ -258,8 +258,15 @@ async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<RawLayer> {
         }
     }
     let bytes = ctx.read_asset_bytes(mpq_url(key)).await.ok()?;
-    let chain = blp_bytes_to_native_chain(&bytes).ok()?;
+    let chain = layer_chain(&bytes)?;
     Some(RawLayer { chain, matte: true })
+}
+
+/// A layer file's chain: the texture pack serves a PNG under the `.blp` path
+/// ([`crate::texture_pack`]), whose decoded chain the packer minifies back to the array's fixed
+/// size; anything else decodes as the BLP it is.
+fn layer_chain(bytes: &[u8]) -> Option<benilla_formats::BlpMipChain> {
+    crate::texture_pack::png_chain(bytes).or_else(|| blp_bytes_to_native_chain(bytes).ok())
 }
 
 /// An internal path as an `mpq://` URL.

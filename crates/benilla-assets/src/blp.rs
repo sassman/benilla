@@ -59,6 +59,17 @@ impl AssetLoader for BlpImageLoader {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
+        // A texture-pack PNG arrives under the `.blp` path it overrides ([`crate::texture_pack`]);
+        // its signature collides with neither BLP2 nor TGA, so the sniff reroutes nothing else.
+        if crate::texture_pack::is_png(&bytes) {
+            let chain = crate::texture_pack::png_chain(&bytes)
+                .ok_or_else(|| std::io::Error::other("texture-pack PNG will not decode"))?;
+            return Ok(pixel_chain_image(
+                chain,
+                settings.variant,
+                crate::sampler_mode_of(&ctx.path().to_string()),
+            ));
+        }
         // The reader hands over the first candidate of `TextureCreate`'s chain that opens
         // (`0x449d90`), which is a `.tga` where no `.blp` is there or the name asked for it.
         if !bytes.starts_with(b"BLP") && tga_texture_size(&bytes).is_some() {
@@ -81,7 +92,7 @@ impl AssetLoader for BlpImageLoader {
                 mip_files.get_mut(n as usize - 1).and_then(Option::take)
             })
             .ok_or_else(|| std::io::Error::other("TGA header makes no texture"))?;
-            return Ok(tga_image(
+            return Ok(pixel_chain_image(
                 chain,
                 settings.variant,
                 crate::sampler_mode_of(&ctx.path().to_string()),
@@ -121,9 +132,9 @@ impl AssetLoader for BlpImageLoader {
     }
 }
 
-/// A `.tga` candidate's chain (`0x449d90`) as the `variant` lane draws it: the lanes that draw
-/// one level take level 0.
-fn tga_image(chain: BlpMipChain, variant: BlpVariant, wrap: (bool, bool)) -> Image {
+/// A decoded pixel chain — a `.tga` candidate's (`0x449d90`) or a texture-pack PNG's — as the
+/// `variant` lane draws it: the lanes that draw one level take level 0.
+fn pixel_chain_image(chain: BlpMipChain, variant: BlpVariant, wrap: (bool, bool)) -> Image {
     let (w, h) = (chain.width, chain.height);
     match variant {
         BlpVariant::WorldArt => world_art_image(for_upload(chain), wrap),
@@ -366,6 +377,22 @@ mod tests {
             &[200, 200, 200, 255],
             "1x1 is filtered from level 1"
         );
+    }
+
+    /// A texture-pack PNG arrives under the `.blp` path it overrides and loads as world art:
+    /// RGBA8 pixels with a generated mip chain, picked by the signature sniff alone.
+    #[test]
+    fn the_loader_takes_a_pack_png_under_a_blp_name() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let image =
+            load(&[("tex/foo.blp", png)], "mpq://tex/foo.blp").expect("a PNG under a .blp loads");
+        assert_eq!((image.width(), image.height()), (16, 16));
+        assert_eq!(image.texture_descriptor.mip_level_count, 5);
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(&image.data.as_ref().unwrap()[..4], &[10, 20, 30, 255]);
     }
 
     /// A gated `.tga` the decoder refuses is opaque white at the gated size, not a load error
