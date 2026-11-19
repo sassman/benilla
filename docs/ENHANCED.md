@@ -193,3 +193,12 @@ textures with painted shading, which can end up lit twice. Only as good as the g
 
 Bevy's SSR needs deferred rendering, which benilla does not use. The route is a pass of our own:
 the scene mirrored at the water height into a texture, blended in `liquid.wgsl`.
+
+1. A second world camera mirrored at the water plane, with a clip plane at the surface.
+2. Every pass of benilla's own taught a second view: `static_gx` and its visibility walk, the
+   effect stream and the sky all serve exactly one `WorldCamera` today. This is the blocker, the
+   work of iteration 9 once per pass.
+3. `liquid.wgsl` reading the texture, weighted by the viewing angle.
+
+Expected: lakes and coasts that mirror sky, terrain and buildings, at roughly twice the scene's
+draw cost while water is in view.
