@@ -72,13 +72,22 @@ it, MAE 0.40 (`water-noon`) and 2.26 (`felwood-night`, whose floor is all roots)
 
 At `enhanced-14-reflect`, built in a clean worktree:
 
-- **Tests**: the whole workspace, 13734 pass, with the `glue_mgr` login tests left out (they dial
-  port 8085, which the local server holds while it runs).
+- **Tests**: the whole workspace, 13734 pass, with the `glue_mgr` login tests left out. Of those
+  113, the same 28 fail at `enhanced-00-baseline` and at `enhanced-14-reflect` while the local
+  server runs: their realm fixture dials `127.0.0.1:8085`, which that server holds. They were
+  not run with the server stopped.
 - **Indoors**: live frames in Orgrimmar's Cleft of Shadow (`.tele ragefire chasm`) and
   Undercity's Trade Quarter, everything off against everything on. No artifact; an interior
   takes no sun shadow, and what changes is the grade and ambient occlusion, which make a dim
   interior dimmer. Under `target/enhanced/final/`.
-- **Not checked**: any platform but macOS/Metal; GPU time in isolation; a default tuned by play.
+- **Headroom is unmeasured, and smaller than the 60 fps suggests.** `WOW_NOVSYNC=1` does not
+  uncap a capture run, so there is no GPU time in isolation. In a later session, with another
+  job loading the machine (load average 37 to 78), everything off held 46 to 60 fps while
+  everything on fell to 5 to 26 fps. The idle figures above stand, but the stack degrades much
+  harder than the reference frame when the machine is busy. Measure again on an idle machine,
+  and per switch, before trusting it on weaker hardware.
+- **Not checked**: any platform but macOS/Metal (only that toolchain is installed here); a
+  default tuned by play.
 
 ## Sun shadows as built (iteration 5)
 
