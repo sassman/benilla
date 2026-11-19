@@ -74,9 +74,11 @@ it, MAE 0.40 (`water-noon`) and 2.26 (`felwood-night`, whose floor is all roots)
 At `enhanced-14-reflect`, built in a clean worktree:
 
 - **Tests**: the whole workspace, 13734 pass, with the `glue_mgr` login tests left out. Of those
-  113, the same 28 fail at `enhanced-00-baseline` and at `enhanced-14-reflect` while the local
-  server runs: their realm fixture dials `127.0.0.1:8085`, which that server holds. They were
-  not run with the server stopped.
+  113, the same 28 fail at `enhanced-00-baseline` and at `enhanced-15-half-res` whenever
+  `WOW_DATA` names an install, each timing out on a "Disconnected from server" dialog against
+  the test's own fake server; with `WOW_DATA` unset all 113 pass. The local server is not the
+  cause: they fail the same with it stopped and ports 3724 and 8085 refused. The root cause is
+  not found; it predates the fork's first iteration.
 - **Indoors**: live frames in Orgrimmar's Cleft of Shadow (`.tele ragefire chasm`) and
   Undercity's Trade Quarter, everything off against everything on. No artifact; an interior
   takes no sun shadow, and what changes is the grade and ambient occlusion, which make a dim
