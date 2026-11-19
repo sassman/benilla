@@ -90,8 +90,13 @@ At `enhanced-14-reflect`, built in a clean worktree:
   ambient occlusion alone and light shafts alone each took the frame to 22-26 fps. At native
   size the stack sat at the 60 fps limit, and under a loaded machine (load average 37-78) it
   fell to 5-26 fps where the reference frame held 46-60. Iteration 15 answers that, below.
-- **Not checked**: any platform but macOS/Metal (only that toolchain is installed here); a
-  default tuned by play.
+- **Linux**: `cargo check` of `benilla-enhanced`, `benilla-assets` and `benilla-world` at
+  `enhanced-15-half-res` finishes clean for `aarch64-unknown-linux-gnu` (Docker, `rust:1` with
+  the pinned 1.98.1). A type-check only: nothing was linked or run, and no shader was compiled
+  for Vulkan.
+- **Windows**: not checked. `cargo check --target x86_64-pc-windows-msvc` stops in `blake3`'s
+  build script for want of a Windows C toolchain on this machine.
+- **Not checked**: the frame on any backend but Metal; a default tuned by play.
 
 ## Half-resolution gathers (iteration 15)
 
@@ -107,6 +112,11 @@ bleeds across an edge. The dither went from a 4x4 to a 2x2 pattern to match the 
   about 26 fps. The iteration 14 figure was taken at a load average of 6, so read it as roughly
   twice the frame time, not an exact ratio. Ambient occlusion alone and shafts alone now hold
   60 fps at that scale.
+- **Under CPU load**, 16 busy loops on 16 cores, three runs each from clean builds of both
+  tags: everything off 55-59 fps, everything on 37-53 fps at iteration 14 and 44-55 fps at
+  iteration 15. Better, by about 5 fps on average, and still well under the reference frame; the
+  runs scatter widely. This loads the CPU only: the collapse to 5-26 fps happened with another
+  job on the GPU as well, and that case is not reproduced.
 - **Open**: a per-switch GPU time is still a stress inference, not a timer reading; Metal gives
   bevy's pass timers nothing.
 
