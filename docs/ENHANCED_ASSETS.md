@@ -163,3 +163,27 @@ either switch down the frame stays byte-identical, also under sun shadows.
 on; the KTX2/BC pack encoding opened by assets-02 covers both. A moving-light pass would
 settle the green-channel handedness beyond the still frame's evidence. The roughness map
 and its shininess term remain the roadmap's last step.
+
+### assets-05-stone-model
+
+Pipeline side, no engine change: the bake chooses its upscale model per family. A
+`SHARP_FAMILIES` pattern list in `bake.sh` routes the stone and gravel families through
+4x_NMKD-Siax_200k (WTFPL) while everything else stays on Remacri — Siax keeps the chisel
+grain and speckle that Remacri's denoising eats, at the cost of a faint invented weave on
+large smooth surfaces, which is why plaster, sand and wood keep the default. 48 textures
+re-baked, each with a regenerated normal map: the Durotar and Barrens rock, road and
+gravel tiles, the dungeon rock set, the boulder bases, the Crossroads inn's stone masonry
+(found by diff heatmap after the first A/B left the walls unchanged), and the orc stone
+floors and trims. Rejected on license: UltraSharp (NC), NickelbackFS (GPL); rejected on
+quality: Nomos8kSC, which repaints crack lines with invented edges and blotches the
+speckle.
+
+**Results.** The block cracks, pock marks and gravel speckle return at texture level with
+no halos — the over-smoothing regression opened by assets-02 and assets-03 closes. In
+game the change is subtle at landmark distance but sits exactly on the re-baked surfaces:
+against same-pack run noise, the Crossroads wall moves MAE 0.0033 (noise 0.00002), its
+road 0.0080 (0.0001), Razor Hill's ground 0.0035-0.0043 (0.0006). No seams, no shimmer,
+no colour drift.
+
+**Opened.** `bake.sh` still stops short of the normal-map step, so a full rebake leaves
+`_n.png` stale; the new `--only` flag on `normals.py` makes wiring it in cheap.
