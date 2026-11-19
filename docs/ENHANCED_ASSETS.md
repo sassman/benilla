@@ -218,3 +218,32 @@ light where the engine's policy is gamma bytes, so the bake pins linear in and o
 **Opened.** BC5 normal maps would halve the normal array again but need an availability
 signal that does not ride in alpha; the pack-src manifest is stale for the newly baked
 shared tilesets until a full bake rerun.
+
+### assets-07-roughness
+
+The roadmap's last step: generated roughness feeds the shininess term. Roughness rides in
+the material map — the `_n` alpha channel, which the static pass never used (its
+availability is a record bit) — so the gloss costs no new binding and the engine change
+is shader-only: where the alpha holds a real value, `WOW_ENH_SPECULAR` shades from
+measured roughness in place of its brightness guess; alpha 255 is the sentinel for "no
+roughness baked" and keeps the guess, so a pack baked before this iteration behaves
+exactly as enhanced-16 shipped. Real values clamp below the sentinel so BC7 endpoint
+wobble cannot cross it. Tileset maps are excluded on purpose: the terrain shader reads
+that alpha as its map-vs-guess blend, so terrain keeps the guess until an availability
+signal lives outside alpha. The maps come from `scripts/enhance-textures/roughness.py`
+(PBRify RoughnessV2, composited into the sibling `_n.png`), and `bake.sh` now runs the
+normals and roughness steps itself before encoding, closing assets-05's stale-maps open.
+
+**Results.** The model reads this art the right way up: thatch flat mid-rough, stone
+varying with block structure (cracks roughest, worn faces smoothest), painted metal
+smoothest along its highlight edges. In the specular A/B the hut canvas loses the uniform
+guess-sheen and varies per plate, the roof sheen follows the shingle rows, and terrain
+plus every un-packed static stay pixel-identical — the assets-04 fallback pattern again
+(whole-frame MAE 0.0055, all differing pixels on pack-covered statics). With every switch
+unset, and with specular on but no pack, the frame is byte-identical to the pre-change
+build.
+
+**Opened.** Terrain roughness and BC5 normals share one prerequisite: an availability
+signal that does not ride the `_n` alpha. The uniform ~20 s `glue_mgr` login-test
+timeouts correlate with a server already holding the login port; still unexplained at
+HEAD either way.
