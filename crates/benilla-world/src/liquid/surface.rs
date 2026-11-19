@@ -330,6 +330,11 @@ pub(super) fn setup_liquid(
     let (Some(_config), Some(mut world_assets)) = (config, world_assets) else {
         return; // no client data → no terrain, so no water either
     };
+    // Fork enhancement: the opaque scene's copy that water reflections read.
+    let reflection = crate::enhanced_reflect::reflection_scene(&mut images);
+    if let Some(reflection) = &reflection {
+        commands.insert_resource(reflection.clone());
+    }
     // Light, fog and the water swatches come off the shared global-light buffer, as for terrain.
     let mut assets = LiquidAssets::default();
     for &(kind, dir, stem, count) in FRAME_SETS {
@@ -406,6 +411,7 @@ pub(super) fn setup_liquid(
                         },
                     ),
                     light_buf: world_assets.shared_light.clone(),
+                    scene: reflection.as_ref().map(|r| r.0.clone()),
                 },
             });
             assets

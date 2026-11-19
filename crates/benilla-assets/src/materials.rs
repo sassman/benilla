@@ -443,6 +443,12 @@ pub struct LiquidExt {
     /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).
     #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,
+    /// Fork enhancement (`benilla_enhanced::water_reflections`): the opaque scene's copy, colour
+    /// and eye depth, that reflection rays are marched across. `None`, bevy's fallback texture,
+    /// with the enhancement off, where the shader never reads it.
+    #[texture(103, visibility(fragment))]
+    #[sampler(104, visibility(fragment))]
+    pub scene: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for LiquidExt {
@@ -468,6 +474,18 @@ impl MaterialExtension for LiquidExt {
         if benilla_enhanced::sun_shadows() && !is_prepass(descriptor) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_ENH_SUN_SHADOW".into());
+            }
+        }
+        if let (Some(strength), false) = (
+            benilla_enhanced::water_reflections(),
+            is_prepass(descriptor),
+        ) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_ENH_WATER_REFLECT".into());
+                fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                    "ENH_REFLECT_STRENGTH".into(),
+                    (strength * 1000.0).round() as u32,
+                ));
             }
         }
         Ok(())

@@ -64,6 +64,64 @@ struct WowLight {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(90) var<storage, read> wow_light: WowLight;
 
+#ifdef WOW_ENH_WATER_REFLECT
+// Fork enhancement (`benilla_enhanced::water_reflections`): the opaque scene as the camera drew
+// it, rgb its gamma colour and alpha the eye depth in yards (`enh_scene_copy.wgsl`).
+@group(#{MATERIAL_BIND_GROUP}) @binding(103) var scene_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104) var scene_samp: sampler;
+
+// What the water at P mirrors, blended over `rgb`: the view ray is reflected about the surface
+// normal and marched across the scene copy until it passes behind something. The reference's
+// water reflects nothing. `ripple` is the animated sheet's alpha, which tilts the normal so the
+// mirror image moves with the water.
+fn enh_reflect(rgb: vec3<f32>, P: vec3<f32>, normal: vec3<f32>, ripple: f32) -> vec3<f32> {
+    let n = normalize(normal + vec3<f32>(ripple - 0.25, 0.0, 0.25 - ripple) * 0.12);
+    let to_point = normalize(P - view.world_position);
+    let facing = max(dot(-to_point, n), 0.0);
+    let r = reflect(to_point, n);
+    // Schlick's Fresnel for water: a mirror at a grazing view, nearly clear looking down.
+    let fresnel = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
+    let pv = (view.view_from_world * vec4<f32>(P, 1.0)).xyz;
+    let rv = (view.view_from_world * vec4<f32>(r, 0.0)).xyz;
+    var hit = vec3<f32>(0.0);
+    var found = 0.0;
+    var uv = vec2<f32>(0.0);
+    var t = 0.6;
+    for (var i = 0; i < 28; i = i + 1) {
+        let q = pv + rv * t;
+        // Towards or behind the eye there is nothing on screen to find.
+        if (q.z > -0.2) {
+            break;
+        }
+        let clip = view.clip_from_view * vec4<f32>(q, 1.0);
+        uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+            break;
+        }
+        let s = textureSampleLevel(scene_tex, scene_samp, uv, 0.0);
+        let behind = -q.z - s.a;
+        // Past the surface the copy holds there: a hit, unless the ray is far behind it, which
+        // means it went under something nearer the eye and what it would show is hidden.
+        if (behind > 0.0) {
+            if (behind < 1.0 + 0.35 * t) {
+                hit = s.rgb;
+                found = 1.0;
+            }
+            break;
+        }
+        // The last sample of a ray that never passed behind anything is what lies far along it:
+        // the sky, or distant ground.
+        hit = s.rgb;
+        found = select(0.0, 1.0, i >= 20);
+        t = t * 1.32 + 0.4;
+    }
+    // A ray leaving the screen has nothing to show: fade out before the edge.
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    let weight = fresnel * found * smoothstep(0.0, 0.08, edge) * f32(#{ENH_REFLECT_STRENGTH}) / 1000.0;
+    return mix(rgb, hit, clamp(weight, 0.0, 1.0));
+}
+#endif
+
 struct LiquidVsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
@@ -283,7 +341,16 @@ fn fragment(vs_in: LiquidVsOut) -> @location(0) vec4<f32>
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         ) * deep.rgb;
+#ifndef WOW_ENH_WATER_REFLECT
         let rgb_ext = primary_ext + detail.rgb + in.secondary_vtx * detail.a;
+#else
+        let rgb_ext = enh_reflect(
+            primary_ext + detail.rgb + in.secondary_vtx * detail.a,
+            in.world_position.xyz,
+            in.world_normal,
+            detail.a,
+        );
+#endif
         // Alpha is `fragment.color.primary` alone: the bound program bypasses the texture
         // environment, so the interior arm's `+ At` does not apply.
         return vec4<f32>(apply_fog(rgb_ext, in.world_position.xyz, in.room_fog), vtx_alpha);
@@ -310,6 +377,9 @@ fn fragment(vs_in: LiquidVsOut) -> @location(0) vec4<f32>
 
     // The `ocean0_s.bls` combine.
     var rgb = primary * swatch.rgb + detail.rgb + (secondary + vec3<f32>(0.25)) * detail.a;
+#ifdef WOW_ENH_WATER_REFLECT
+    rgb = enh_reflect(rgb, in.world_position.xyz, in.world_normal, detail.a);
+#endif
 
     // `colorTex.a`, over the same V as the colour: deeper water is more opaque.
     let alpha = swatch.w;

@@ -233,7 +233,7 @@ fn prepare_ao(
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
-struct AoLabel;
+pub(crate) struct AoLabel;
 
 #[derive(Default)]
 struct AoNode;

@@ -144,6 +144,7 @@ impl Plugin for WorldFoundation {
             .add_plugins(crate::enhanced_sun::EnhancedSunPlugin)
             .add_plugins(crate::enhanced_ao::EnhancedAoPlugin)
             .add_plugins(crate::enhanced_shafts::EnhancedShaftsPlugin)
+            .add_plugins(crate::enhanced_reflect::EnhancedReflectPlugin)
             // The viewer's body, empty in a program with no avatar.
             .init_resource::<crate::view::Viewer>()
             // The dev state, whose defaults are the player's; the debug panel only edits it.

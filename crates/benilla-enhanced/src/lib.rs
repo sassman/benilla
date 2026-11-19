@@ -128,6 +128,23 @@ pub fn light_shafts() -> Option<f32> {
     })
 }
 
+/// `WOW_ENH_WATER_REFLECT=1`: water mirrors what the camera already drew, by marching each
+/// pixel's reflected ray across a copy of the opaque scene; the reference's water reflects
+/// nothing. The value is its strength, 0 to 1, from `WOW_ENH_WATER_REFLECT_STRENGTH` (1.0 when
+/// unset).
+pub fn water_reflections() -> Option<f32> {
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        on(&ON, "WOW_ENH_WATER_REFLECT").then(|| {
+            std::env::var("WOW_ENH_WATER_REFLECT_STRENGTH")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(1.0, |v| v.clamp(0.0, 1.0))
+        })
+    })
+}
+
 /// `WOW_ENH_AO=1`: screen-space ambient occlusion on the opaque world, which the reference lacks:
 /// creases, corners and the ground under objects darken. The value is its strength, 0 to 1, from
 /// `WOW_ENH_AO_STRENGTH` (0.7 when unset).
