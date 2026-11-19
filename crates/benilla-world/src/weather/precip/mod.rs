@@ -25,7 +25,7 @@ mod wind;
 use census::{census, profile};
 use mist::{push_mist, run_mist, Mist};
 use pool::{run_kind, HeightCache, Pool};
-use render::{push_flakes, push_patters, push_streaks, FlakeView};
+use render::{push_flakes, push_grains, push_patters, push_streaks, FlakeView};
 pub(crate) use wind::{wow_azimuth_to_bevy, WeatherWind};
 
 // ===== The reference's constants =====
@@ -59,6 +59,14 @@ const fn pool_bound(kind: WeatherKind) -> usize {
                 0x4000
             }
         }
+        // Sand's worst case is its rate times its longest lookahead span, under 0x10000.
+        WeatherKind::Sand => {
+            if SHADER_LEG {
+                0x10000
+            } else {
+                0x4000
+            }
+        }
         _ => {
             if SHADER_LEG {
                 0xC000
@@ -76,6 +84,8 @@ const POOL: usize = pool_bound(WeatherKind::Snow);
 const RAIN_P: f32 = if SHADER_LEG { 35000.0 } else { 6500.0 };
 /// Snow population `P`: fixed-function `0x80ffdc` = 1300, shader `0x80ffe0` = 14000.
 const SNOW_P: f32 = if SHADER_LEG { 14000.0 } else { 1300.0 };
+/// Sand population `P`: fixed-function `0x81000c` = 6000, shader `0x810010` = 32000 (`0x679380`).
+const SAND_P: f32 = if SHADER_LEG { 32000.0 } else { 6000.0 };
 /// Deviation: the drop rate is scaled to a 30 fps client, the frame rate the reference's look
 /// was matched at, because the reference budgets `min(dt, 1/60)·rate` and drops the remainder
 /// (`0x67846f`–`0x678480`), so it emits half its nominal rate at 30 fps. 60 is byte-faithful.
@@ -117,14 +127,16 @@ pub(crate) const RAIN_FOG_END: f32 = 75.0;
 const PATTER_RIGHT: f32 = 1.0 / 12.0;
 const PATTER_UP: f32 = 1.0 / 6.0;
 /// Spawn-box horizontal half-extents, from the ctor args (`0x67be40`): rain 130×130
-/// (`0x43020000`), snow 90×90 (`0x42b40000`).
+/// (`0x43020000`), snow 90×90 (`0x42b40000`), sand 40×40 (`0x679140(40, 25)`).
 const RAIN_HALF_XY: f32 = 65.0;
 const SNOW_HALF_XY: f32 = 45.0;
+const SAND_HALF_XY: f32 = 20.0;
 /// The slab's lift in slab-local space, half the ctor's vertical extent (rain 75, snow 60): the
 /// box's vertical random is dead but this lift is not (`0x674df6`, `T = −37.5/Vz`). Not a world
 /// height: the tilt fans spawn heights to `z_off·cos α ∓ half_xy·sin α`.
 const RAIN_Z_OFF: f32 = 37.5;
 const SNOW_Z_OFF: f32 = 30.0;
+const SAND_Z_OFF: f32 = 12.5;
 /// Snow fall speed `vz = −2 − 3.5m − m·r` (`0x6778bc`–`0x6778ec`), 2 to 6.5 yd/s.
 const SNOW_VZ_BASE: f32 = 2.0;
 const SNOW_VZ_W: f32 = 3.5;
@@ -156,6 +168,7 @@ const SNOW_FADE_IN: f32 = 1.0;
 pub(super) struct Precip {
     rain: Pool,
     snow: Pool,
+    sand: Pool,
     mist: Mist,
     rng: u32,
 }
@@ -186,18 +199,24 @@ fn rand01(rng: &mut u32) -> f32 {
 /// Ground-layer capacity: the reference's patter packet holds 0x1800 (`Packet<Patter,Rain>`).
 const GROUND_CAP: usize = 0x1800;
 
-/// The four precip textures; the stream withholds their draws until they load.
+/// The precip textures; the stream withholds their draws until they load.
 #[derive(Resource)]
 struct PrecipAssets {
     streak: Handle<Image>,
     splash: Handle<Image>,
     flake: Handle<Image>,
+    /// Rain's and snow's mist texture, both ctors' argument (`0x67465e`, `0x677461`).
     mist: Handle<Image>,
+    /// Sand's mist texture, its ctor's argument (`0x679181` into the call at `0x6791a7`).
+    mist_sand: Handle<Image>,
+    /// A 1×1 white: the grains draw as untextured points (`0x67a1b0` binds no texture).
+    grain: Handle<Image>,
 }
 
 fn setup_precip(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     existing: Option<Res<Precip>>,
 ) {
@@ -220,10 +239,14 @@ fn setup_precip(
         flake: asset_server
             .load_with_settings("mpq://textures/weather/snowflake01.blp", point_sprite),
         mist: asset_server.load_with_settings("mpq://textures/weather/snowmist01.blp", effect),
+        mist_sand: asset_server
+            .load_with_settings("mpq://textures/weather/weathermistgrainy01.blp", effect),
+        grain: images.add(Image::default()),
     });
     commands.insert_resource(Precip {
         rain: Pool::default(),
         snow: Pool::default(),
+        sand: Pool::default(),
         mist: Mist::default(),
         rng: 0x9E37_79B9,
     });
@@ -273,6 +296,7 @@ fn simulate_precip(
     let Precip {
         rain,
         snow,
+        sand,
         mist,
         rng,
         ..
@@ -283,6 +307,7 @@ fn simulate_precip(
         *last_cut = weather.cut_seq;
         rain.cut(now);
         snow.cut(now);
+        sand.cut(now);
         mist.cut();
     }
 
@@ -312,24 +337,41 @@ fn simulate_precip(
         dt,
         cam_pos,
     );
+    run_kind(
+        sand,
+        WeatherKind::Sand,
+        &weather,
+        &wind,
+        &mut heights,
+        &spatial,
+        &filter,
+        rng,
+        now,
+        dt,
+        cam_pos,
+    );
 
     // The 1 Hz state log, while there is weather or anything left in the pools.
     *census_frames += 1;
     if (weather.effect_density > 0.0
         || !rain.drops.is_empty()
         || !snow.drops.is_empty()
+        || !sand.drops.is_empty()
         || rain.pending_len() > 0
-        || snow.pending_len() > 0)
+        || snow.pending_len() > 0
+        || sand.pending_len() > 0)
         && time.elapsed_secs().fract() < dt
     {
         debug!(
-            "weather pools: rain {} (+{} pipe, +{} ground) snow {} (+{} pipe, +{} ground), density {:.2}",
+            "weather pools: rain {} (+{} pipe, +{} ground) snow {} (+{} pipe, +{} ground) sand {} (+{} pipe), density {:.2}",
             rain.drops.len(),
             rain.pending_len(),
             rain.patters.len(),
             snow.drops.len(),
             snow.pending_len(),
             snow.patters.len(),
+            sand.drops.len(),
+            sand.pending_len(),
             weather.effect_density,
         );
         // Where the drops are: split along the motion heading, or the view heading when standing.
@@ -339,7 +381,11 @@ fn simulate_precip(
             .or_else(|| cam_tf.forward().as_vec3().with_y(0.0).try_normalize())
             .unwrap_or(Vec3::Z);
         // And where the field stops overhead; rain's streaks carry no vertex alpha, so fade-in 0.
-        for (name, pool, fade_in) in [("rain", &*rain, 0.0), ("snow", &*snow, SNOW_FADE_IN)] {
+        for (name, pool, fade_in) in [
+            ("rain", &*rain, 0.0),
+            ("snow", &*snow, SNOW_FADE_IN),
+            ("sand", &*sand, render::SAND_FADE_S),
+        ] {
             if let Some(c) = census(&pool.drops, cam_pos, axis, motion.length(), *census_frames) {
                 debug!("weather field ({name}): {c}");
             }
@@ -368,14 +414,16 @@ fn simulate_precip(
 }
 
 /// Pushes the frame's precip onto the effect stream after its clear: rain as Mod2x triangles
-/// under the forced grey fog (both textures' grounds are exactly RGB 128), snow and mist as
-/// alpha quads with fog off (`0x678610`, `0x67ae20`). Anchored at the camera, they sort after
-/// every world transparent and before the biased glare and nameplate rungs.
+/// under the forced grey fog (both textures' grounds are exactly RGB 128), snow, sand grains and
+/// mist as alpha quads with fog off (`0x678610`, `0x67a1b0`, `0x67ae20`). Anchored at the
+/// camera, they sort after every world transparent and before the biased glare and nameplate
+/// rungs.
 fn push_precip(
     precip: Option<Res<Precip>>,
     assets: Option<Res<PrecipAssets>>,
     indoors: Res<WeatherIndoors>,
     lighting: Res<WowLighting>,
+    weather: Res<WeatherState>,
     wind: Res<WeatherWind>,
     cam: Query<(Entity, &GlobalTransform, &Camera, &Projection), With<WorldCamera>>,
     mut quads: ResMut<EffectQuads>,
@@ -453,7 +501,32 @@ fn push_precip(
                 ..spec(&assets.flake, EffectBlend::Alpha, EffectFog::Off)
             },
         );
+        // Sand grains: untextured points in the fog colour (`0x67a44f` reads light state
+        // `+0x70`), alpha blend with fog off (`0x67a1d9`–`0x67a216`), like the flakes a
+        // camera-relative stand-in for wgpu's missing point size.
+        let start = quads.begin();
+        push_grains(
+            &mut quads.verts,
+            &precip.sand.drops,
+            view,
+            lighting.fog_color,
+        );
+        quads.commit_quads(
+            start,
+            EffectDrawSpec {
+                cam_relative: true,
+                ..spec(&assets.grain, EffectBlend::Alpha, EffectFog::Off)
+            },
+        );
     }
+    // The mist texture is the effect ctor's argument: sand passes WeatherMistGrainy01
+    // (`0x679181`), rain and snow SnowMist01 (`0x67465e`, `0x677461`). Deviation: the shared
+    // mist pool retextures its live puffs on a type change, where the reference's old effect
+    // keeps its own mist while it drains.
+    let mist_tex = match weather.effect_kind {
+        WeatherKind::Sand => &assets.mist_sand,
+        _ => &assets.mist,
+    };
     let start = quads.begin();
     push_mist(
         &mut quads.verts,
@@ -463,10 +536,7 @@ fn push_precip(
         cam_pos,
         lighting.fog_color,
     );
-    quads.commit_quads(
-        start,
-        spec(&assets.mist, EffectBlend::Alpha, EffectFog::Off),
-    );
+    quads.commit_quads(start, spec(mist_tex, EffectBlend::Alpha, EffectFog::Off));
 }
 
 pub(super) fn register(app: &mut App) {

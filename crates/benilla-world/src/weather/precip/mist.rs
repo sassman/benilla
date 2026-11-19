@@ -13,9 +13,11 @@ use super::{rand01, wow_azimuth_to_bevy, WeatherWind};
 
 /// Mist spawn-rate gain `Q` per kind and leg, in `2·max(density − 0.5, 0)·K·Q` nodes/s: rain
 /// `0x80ff9c` = 18 / `0x80ffa0` = 38 (`0x6749e0`), snow `0x80732c` = 24 / `0x80ffd8` = 48
-/// (`0x6776c0`). Every scalar on these paths is a per-kind pair.
+/// (`0x6776c0`). Every scalar on these paths is a per-kind pair. Sand's is `0x806534` = 32 /
+/// `0x808de4` = 64, in `K·Q·x` straight: no 0.5 knee and no doubling (`0x679380`).
 const MIST_Q_RAIN: f32 = if super::SHADER_LEG { 38.0 } else { 18.0 };
 const MIST_Q_SNOW: f32 = if super::SHADER_LEG { 48.0 } else { 24.0 };
+const MIST_Q_SAND: f32 = if super::SHADER_LEG { 64.0 } else { 32.0 };
 /// Node capacity, a ctor argument.
 pub(super) const MIST_CAP: usize = 128;
 /// Half the 12×12 puff quad (a ctor argument).
@@ -32,6 +34,7 @@ const MIST_AZ_SCALE: f32 = 0.349;
 /// Per-type radius base and span (ctor arguments).
 const MIST_R_RAIN: (f32, f32) = (5.0, 1.2);
 const MIST_R_SNOW: (f32, f32) = (9.0, 3.0);
+const MIST_R_SAND: (f32, f32) = (15.0, 4.5);
 const MIST_DIR_Z_BASE: f32 = 0.333_333_34;
 const MIST_DIR_Z_SCALE: f32 = 0.033_333_335;
 const MIST_PLACE_SCALE: f32 = 1.5;
@@ -77,7 +80,7 @@ struct MistNode {
     planar_speed: f32,
 }
 
-/// The mist pool; it spawns only above the 0.5 density knee.
+/// The mist pool; rain's and snow's spawn only above the 0.5 density knee, sand's from zero.
 #[derive(Default)]
 pub(super) struct Mist {
     nodes: Vec<MistNode>,
@@ -111,8 +114,9 @@ fn accrue(budget: f32, rate: f32, dt: f32) -> f32 {
     (budget + rate * dt).min(MIST_CAP as f32)
 }
 
-/// The mist's frame: accrue, spawn one node per whole unit, stream, retire. The 0.5 knee sits on
-/// the ramped effect density the drop kinematics read (`effect+0xd0`), not the raw wire grade.
+/// The mist's frame: accrue, spawn one node per whole unit, stream, retire. Rain's and snow's
+/// 0.5 knee sits on the ramped effect density the drop kinematics read (`effect+0xd0`), not the
+/// raw wire grade.
 pub(super) fn run_mist(
     mist: &mut Mist,
     weather: &WeatherState,
@@ -129,18 +133,20 @@ pub(super) fn run_mist(
     let cast_plane = cam_pos.y
         + match weather.effect_kind {
             WeatherKind::Snow => super::SNOW_Z_OFF,
+            WeatherKind::Sand => super::SAND_Z_OFF,
             _ => super::RAIN_Z_OFF,
         };
     let (q, (r_base, r_span)) = match weather.effect_kind {
         WeatherKind::Snow => (MIST_Q_SNOW, MIST_R_SNOW),
+        WeatherKind::Sand => (MIST_Q_SAND, MIST_R_SAND),
         _ => (MIST_Q_RAIN, MIST_R_RAIN),
     };
-    // Sand takes the rain law here; the reference's sand mist has no 0.5 knee, no ×2 and a
-    // 15/4.5 radius.
-    let rate = if weather.effect_kind != WeatherKind::Fine {
-        2.0 * (weather.effect_density - 0.5).max(0.0) * weather.density_gain() * q
-    } else {
-        0.0
+    let rate = match weather.effect_kind {
+        WeatherKind::Fine => 0.0,
+        // Sand's mist rate is `K·Q·x` straight (`0x679380`): no 0.5 knee, no doubling, so the
+        // murk thickens from the first grade.
+        WeatherKind::Sand => weather.effect_density * weather.density_gain() * q,
+        _ => 2.0 * (weather.effect_density - 0.5).max(0.0) * weather.density_gain() * q,
     };
     mist.budget = accrue(mist.budget, rate, dt);
     let yaw = wind.mist_yaw();
@@ -316,6 +322,29 @@ mod tests {
         let at = |q: f32, d: f32| 2.0 * (d - 0.5f32).max(0.0) * q;
         assert!((at(MIST_Q_SNOW, 1.0) / at(MIST_Q_RAIN, 1.0) - 48.0 / 38.0).abs() < 1e-6);
         assert_eq!(at(MIST_Q_SNOW, 0.5), 0.0, "the 0.5 knee is shared");
+    }
+
+    /// `0x679380` stores `K·Q·x` straight: sand mists from the first grade, unlike rain.
+    #[test]
+    fn sand_mist_has_no_knee_and_its_own_gain() {
+        assert!(
+            (MIST_Q_SAND - 64.0).abs() < 1e-6,
+            "sand shader Q = 0x808de4"
+        );
+        let sand_at = |x: f32| x * 1.0 * MIST_Q_SAND;
+        assert!(
+            (sand_at(0.25) - 16.0).abs() < 1e-6,
+            "a quarter-grade sandstorm already mists at 16/s"
+        );
+        assert!((sand_at(1.0) - 64.0).abs() < 1e-6);
+        let rain_at = |x: f32| 2.0 * (x - 0.5f32).max(0.0) * MIST_Q_RAIN;
+        assert_eq!(
+            rain_at(0.25),
+            0.0,
+            "rain's knee holds where sand's does not"
+        );
+        // The ctor's radius pair: speed 15 ± 2.25 yd/s.
+        assert_eq!(MIST_R_SAND, (15.0, 4.5));
     }
 
     #[test]

@@ -120,6 +120,57 @@ pub(super) fn push_flakes(
     }
 }
 
+/// Sand's point size law, `sand.bls`'s `clamp01(c9.x·d + c9.y)·c9.z` with `c_pointSize` fed
+/// `(−0.05, 1.5, 0.0025·H)` for the client height `H` (`0x67a41a`, `0x67a421`, `0x67a428`): full
+/// within 10 yd, gone past 30. The size is a share of the screen at every resolution, so the era
+/// height is exact here with no deviation, and the device's min(caps, 24) px ceiling
+/// (`0x67a235`) cannot bind below a 9600-px-tall client.
+const SAND_PX_SLOPE: f32 = 0.05;
+const SAND_PX_BIAS: f32 = 1.5;
+const SAND_PX_SHARE: f32 = 0.0025; // `[0x810028]`
+/// The grain fade ramps, `sand.bls`'s 0.2 (its `c10.y`): `clamp01(5t)·clamp01(5·(life − t))`.
+pub(super) const SAND_FADE_S: f32 = 0.2;
+
+/// Sand grains: untextured points in the fog colour (`0x67a44f` reads light state `+0x70`,
+/// the mist's slot), as screen-aligned quads since wgpu has no point size.
+pub(super) fn push_grains(
+    out: &mut Vec<EffectVertex>,
+    drops: &[Drop],
+    view: &FlakeView,
+    fog_color: [f32; 3],
+) {
+    let px_at_eye = SAND_PX_SHARE * SNOW_PX_REF_HEIGHT;
+    for d in drops.iter().take(POOL) {
+        let to_grain = d.pos - view.eye;
+        let z = to_grain.dot(view.forward);
+        if z <= 0.0 {
+            continue; // behind the eye, where the pixel-to-world map is undefined
+        }
+        let ramp = (SAND_PX_BIAS - SAND_PX_SLOPE * to_grain.length()).clamp(0.0, 1.0);
+        if ramp <= 0.0 {
+            continue; // the size ramp holds a far grain at zero
+        }
+        let alpha = (d.age / SAND_FADE_S).clamp(0.0, 1.0)
+            * ((d.life - d.age) / SAND_FADE_S).clamp(0.0, 1.0);
+        let half = ramp * px_at_eye * z * view.world_per_px;
+        let r = view.right * half;
+        let u = view.up * half;
+        // Perimeter order (bl, br, tr, tl) for the stream's quad-index pattern.
+        for (pos, uv) in [
+            (to_grain - r - u, [0.0, 1.0]),
+            (to_grain + r - u, [1.0, 1.0]),
+            (to_grain + r + u, [1.0, 0.0]),
+            (to_grain - r + u, [0.0, 0.0]),
+        ] {
+            out.push(EffectVertex {
+                pos: pos.to_array(),
+                uv,
+                color: [fog_color[0], fog_color[1], fog_color[2], alpha],
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +204,7 @@ mod tests {
             land_y: -1000.0,
             cell: (0, 0),
             age,
+            life: f32::INFINITY,
         }
     }
 
@@ -297,6 +349,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `sand.bls`'s size law: 2 era px within 10 yd, 1 px at 20, nothing from 30.
+    #[test]
+    fn grain_footprint_follows_the_sand_ramp() {
+        let proj = Mat4::perspective_rh(FOVY, 16.0 / 9.0, 0.1, 1000.0);
+        let window_y = |p: Vec3| {
+            let clip = proj * p.extend(1.0);
+            (clip.y / clip.w + 1.0) * 0.5 * SNOW_PX_REF_HEIGHT
+        };
+        let grain_px = |d: f32| {
+            let mut out = Vec::new();
+            let g = Drop {
+                life: 10.0,
+                ..flake(Vec3::new(0.0, 0.0, -d), 5.0)
+            };
+            push_grains(&mut out, &[g], &view(), [1.0, 0.5, 0.25]);
+            (!out.is_empty())
+                .then(|| window_y(Vec3::from(out[3].pos)) - window_y(Vec3::from(out[0].pos)))
+        };
+        let reference = |d: f32| 0.0025 * SNOW_PX_REF_HEIGHT * (1.5 - 0.05 * d).clamp(0.0, 1.0);
+        for d in [1.0f32, 5.0, 10.0, 15.0, 20.0, 25.0, 29.0] {
+            let px = grain_px(d).expect("a grain inside 30 yd draws");
+            assert!(
+                (px - reference(d)).abs() < 0.01,
+                "at {d} yd the grain covers {px:.3} px, the reference gives {:.3}",
+                reference(d)
+            );
+        }
+        assert!((grain_px(5.0).unwrap() - 2.0).abs() < 0.01, "full size");
+        assert!((grain_px(20.0).unwrap() - 1.0).abs() < 0.01, "half ramp");
+        assert!(grain_px(31.0).is_none(), "the ramp ends the draw at 30 yd");
+    }
+
+    /// Alpha is the 0.2 s trapezoid `clamp01(5t)·clamp01(5·(life − t))` in the fog colour.
+    #[test]
+    fn grain_alpha_is_the_short_trapezoid_in_fog_colour() {
+        let fog = [0.8, 0.6, 0.4];
+        let alpha_of = |age: f32, life: f32| {
+            let mut out = Vec::new();
+            let g = Drop {
+                age,
+                life,
+                ..flake(Vec3::new(0.0, 0.0, -5.0), 0.0)
+            };
+            push_grains(&mut out, &[g], &view(), fog);
+            assert_eq!(&out[0].color[..3], &fog, "the grain wears the fog colour");
+            out[0].color[3]
+        };
+        assert!((alpha_of(0.0, 3.2) - 0.0).abs() < 1e-6, "born invisible");
+        assert!((alpha_of(0.1, 3.2) - 0.5).abs() < 1e-6);
+        assert!((alpha_of(1.0, 3.2) - 1.0).abs() < 1e-6);
+        assert!((alpha_of(3.1, 3.2) - 0.5).abs() < 1e-6, "fading out");
     }
 
     /// A flake behind the eye would be mirrored through the camera.

@@ -17,6 +17,10 @@ pub(super) struct Drop {
     pub(super) cell: (i32, i32),
     /// Seconds since visible, the reference's `t − f1`; a late-replayed record starts at its lag.
     pub(super) age: f32,
+    /// Seconds to live, infinite for a kind that dies only on the ground. A sand grain's death is
+    /// its lookahead span (`0x679754`); the reference also cuts it where that segment meets the
+    /// grid (`0x679814`), which the per-cell landing below covers live.
+    pub(super) life: f32,
 }
 
 /// A recorded drop: replays at `at` (`baseTime` plus its record offset) once its packet seals.
@@ -184,8 +188,47 @@ fn frame_count(space: usize, quota: f32) -> usize {
 pub(super) const fn spawn_box(kind: WeatherKind) -> (f32, f32) {
     match kind {
         WeatherKind::Rain => (RAIN_HALF_XY, RAIN_Z_OFF),
+        WeatherKind::Sand => (SAND_HALF_XY, SAND_Z_OFF),
         _ => (SNOW_HALF_XY, SNOW_Z_OFF),
     }
+}
+
+/// Sand grain seeds (`0x6793f0`): the start sits `0.85 + 0.15·u` box lengths along WoW +x
+/// (`0x810024`, `0x7ffd6c`) with no corner add, so the slab hangs 34–40 yd upwind of the box.
+const SAND_START_BASE: f32 = 0.85;
+const SAND_START_SPAN: f32 = 0.15;
+/// Grain heading spread about the shared −1.57 centre, `0x810020` = 0.3490659 (±10°).
+const SAND_ANG_SPREAD: f32 = 0.349_065_9;
+/// Grain speed `(u − 0.5)·2/3 + 18.667` yd/s (`0x80abfc`, `0x81001c`).
+const SAND_SPEED_BASE: f32 = 18.666_666;
+const SAND_SPEED_SPAN: f32 = 2.0 / 3.0;
+/// The grain rises `(u − 0.5)/6 + 0.833` yd/s (`0x803568`, `0x810018`): sand climbs, never lands
+/// on flat ground, and dies by its lookahead span instead.
+const SAND_RISE_BASE: f32 = 0.833_333_3;
+const SAND_RISE_SPAN: f32 = 1.0 / 6.0;
+/// The lookahead span `(u − 0.5)·0.3 + 3.2` s (`0x7ffd78`, `0x810014`), the grain's life: the
+/// reference tests `pos → pos + span·vel` against the grid and divides the cut distance back by
+/// the speed (`0x679817`–`0x679864`), so a miss lives the whole span.
+const SAND_LIFE_BASE: f32 = 3.2;
+const SAND_LIFE_SPAN: f32 = 0.3;
+
+/// `(spawn, velocity, life)` from seven draws (`0x6793f0`). The whole frame turns by the wind
+/// heading about the vertical (`0x6795af`, the same negate-then-`0x7bdd60` chain as the mist
+/// yaw), position and velocity alike, and the grade scales only the rate (`0x679380` stores no
+/// copy of it into the kinematics). Velocity is `mag·(sin a, cos a)` plus the rise, rain's
+/// component order, so the −1.57 stream blows downwind like the mist's.
+pub(super) fn spawn_grain(origin: Vec3, yaw: Quat, r: &[f32; 7]) -> (Vec3, Vec3, f32) {
+    // WoW-frame scatter `(x, y, z)` (z up) → Bevy `(−y, z, −x)`: the box spans times the draws.
+    let off_x = (SAND_START_BASE + r[0] * SAND_START_SPAN) * (2.0 * SAND_HALF_XY);
+    let off_y = (r[1] - 0.5) * (2.0 * SAND_HALF_XY);
+    let off_z = (r[2] - 0.5) * (2.0 * SAND_Z_OFF);
+    let offset = Vec3::new(-off_y, off_z, -off_x);
+    let a = DRIFT_AZ_CENTER + (r[3] - 0.5) * SAND_ANG_SPREAD;
+    let mag = SAND_SPEED_BASE + (r[4] - 0.5) * SAND_SPEED_SPAN;
+    let rise = SAND_RISE_BASE + (r[5] - 0.5) * SAND_RISE_SPAN;
+    let vel = yaw * (wow_azimuth_to_bevy(a) * mag + Vec3::Y * rise);
+    let life = SAND_LIFE_BASE + (r[6] - 0.5) * SAND_LIFE_SPAN;
+    (origin + yaw * offset, vel, life)
 }
 
 /// `(spawn, velocity)` from five random draws (`0x677750` snow, `0x674c50` rain), placed by:
@@ -247,6 +290,7 @@ pub(super) fn run_kind(
     let density = weather.density_for(kind);
     let p = match kind {
         WeatherKind::Rain => RAIN_P,
+        WeatherKind::Sand => SAND_P,
         _ => SNOW_P,
     };
     let z_off = spawn_box(kind).1;
@@ -272,16 +316,22 @@ pub(super) fn run_kind(
         let origin = Vec3::new(anchor.x, cam_pos.y, anchor.z);
         let w = density;
         for _ in 0..n {
-            let r = [
-                rand01(rng),
-                rand01(rng),
-                rand01(rng),
-                rand01(rng),
-                rand01(rng),
-            ];
-            let (spawn, vel) = spawn_particle(kind, w, origin, wind.slab, r);
+            let (spawn, vel, life) = if kind == WeatherKind::Sand {
+                let r: [f32; 7] = std::array::from_fn(|_| rand01(rng));
+                spawn_grain(origin, wind.mist_yaw(), &r)
+            } else {
+                let r = [
+                    rand01(rng),
+                    rand01(rng),
+                    rand01(rng),
+                    rand01(rng),
+                    rand01(rng),
+                ];
+                let (spawn, vel) = spawn_particle(kind, w, origin, wind.slab, r);
+                (spawn, vel, f32::INFINITY)
+            };
             let land_y = heights.ground_y(spawn.x, spawn.z, cast_plane, spatial, filter);
-            // Ground at or above the spawn kills it at birth (`0x675051`).
+            // Ground at or above the spawn kills it at birth (`0x675051`; sand `0x67977c`).
             if land_y >= spawn.y {
                 continue;
             }
@@ -291,6 +341,7 @@ pub(super) fn run_kind(
                 land_y,
                 cell: HeightCache::key(spawn.x, spawn.z),
                 age: 0.0,
+                life,
             };
             if let Some(pk) = &mut pool.open {
                 pk.count += 1;
@@ -321,7 +372,7 @@ pub(super) fn run_kind(
                     drop.land_y =
                         heights.ground_y(drop.pos.x, drop.pos.z, cast_plane, spatial, filter);
                 }
-                if drop.pos.y > drop.land_y {
+                if drop.pos.y > drop.land_y && drop.age < drop.life {
                     drops.push(drop);
                 }
             } else {
@@ -338,7 +389,9 @@ pub(super) fn run_kind(
         WeatherKind::Rain => PATTER_LIFE,
         _ => SNOW_SETTLE_LIFE,
     };
-    let ground_gate = true;
+    // Sand leaves no ground layer: its effect owns one packet type, the grains
+    // (`Packet<Grain,Sand>`), where rain pairs its drops with the patters.
+    let ground_gate = kind != WeatherKind::Sand;
 
     // ===== integrate + land =====
     // Landing tests the current cell's ground, a max from above: a drop drifting under cover
@@ -348,6 +401,10 @@ pub(super) fn run_kind(
         pool.drops.retain_mut(|d| {
             d.pos += d.vel * dt;
             d.age += dt;
+            // The baked death (sand's lookahead span): no ground layer, the draw faded it out.
+            if d.age >= d.life {
+                return false;
+            }
             let cell = HeightCache::key(d.pos.x, d.pos.z);
             if cell != d.cell {
                 d.cell = cell;
@@ -553,6 +610,46 @@ mod tests {
         assert!((per_second(raw * REF_FPS_GAIN, 144.0) / ours - 1.0).abs() < 0.02);
     }
 
+    /// The grain law (`0x6793f0`): the slab hangs 34–40 yd upwind, the stream runs downwind at
+    /// 18.33–19 yd/s with a slight climb, and the life is the 3.05–3.35 s lookahead span.
+    #[test]
+    fn sand_grains_stream_downwind_from_an_upwind_slab() {
+        let mut rng = 0x9E37_79B9_u32;
+        for _ in 0..10_000 {
+            let r: [f32; 7] = std::array::from_fn(|_| rand01(&mut rng));
+            let (pos, vel, life) = spawn_grain(Vec3::ZERO, Quat::IDENTITY, &r);
+            // Untilted frame: WoW +x, the upwind side, is Bevy −z; the mist stream runs +z.
+            assert!(
+                (-40.0..=-34.0).contains(&pos.z),
+                "slab at 0.85–1.0 box lengths upwind, got z {}",
+                pos.z
+            );
+            assert!(pos.x.abs() <= 20.0 && pos.y.abs() <= 12.5, "{pos:?}");
+            let planar = Vec3::new(vel.x, 0.0, vel.z);
+            assert!(
+                (18.333..19.0).contains(&planar.length()),
+                "speed {}",
+                planar.length()
+            );
+            assert!(vel.z > 18.0, "the stream must run downwind, vel {vel:?}");
+            assert!(
+                (0.75..=0.92).contains(&vel.y),
+                "the climb is 0.833 ± 0.083, got {}",
+                vel.y
+            );
+            assert!((3.05..=3.35).contains(&life), "life {life}");
+        }
+        // The yaw turns the whole frame: a heading of π/2 swings −z to −x.
+        let r = [0.5f32; 7];
+        let (pos, vel, _) = spawn_grain(
+            Vec3::ZERO,
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            &r,
+        );
+        assert!(pos.x < -34.0 && pos.z.abs() < 1.0, "yawed slab {pos:?}");
+        assert!(vel.x > 18.0, "yawed stream {vel:?}");
+    }
+
     #[test]
     fn frame_count_rounds_nearest_even() {
         assert_eq!(frame_count(6144, 583.3), 583); // RNE(582.8)
@@ -584,6 +681,7 @@ mod tests {
             land_y: -100.0,
             cell: (0, 0),
             age: 0.0,
+            life: f32::INFINITY,
         };
         let mut pool = Pool {
             open: Some(Packet {
@@ -648,6 +746,7 @@ mod tests {
                                 land_y: -100.0,
                                 cell: (0, 0),
                                 age: 0.0,
+                                life: f32::INFINITY,
                             },
                         });
                     }
@@ -679,6 +778,7 @@ mod tests {
                 land_y: -100.0,
                 cell: (0, 0),
                 age: 0.0,
+                life: f32::INFINITY,
             };
             Pool {
                 drops: vec![d(0.0), d(40.0)],
