@@ -611,11 +611,20 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
         rgb = folded;
     }
 #ifdef WOW_ENH_SPECULAR
-    // Fork enhancement: the sun's highlight, outdoors and on lit batches only. With no gloss map
-    // yet, a brighter texel stands for a smoother surface, so dark mortar and bark furrows stay
-    // matt. The strength arrives in thousandths, since a shader def carries no float.
+    // Fork enhancement: the sun's highlight, outdoors and on lit batches only. Without a measured
+    // roughness a brighter texel stands for a smoother surface, so dark mortar and bark furrows
+    // stay matt. The strength arrives in thousandths, since a shader def carries no float.
     if ((in.word & (WORD_INTERIOR | WORD_UNLIT)) == 0u) {
-        let gloss = smoothstep(0.15, 0.7, dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114)));
+        var gloss = smoothstep(0.15, 0.7, dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114)));
+#ifdef WOW_ENH_NORMAL_MAP
+        // The bake rides generated roughness (white rough) in the material map's alpha
+        // (`roughness.py`). Alpha 255 means none was baked - a pack from before the roughness
+        // step, or a tileset, whose alpha the terrain path reads as availability - and keeps
+        // the guess; the test sits a little under it so BC7 wobble cannot cross over.
+        if ((nrec & 0x80000000u) != 0u && nm.a < 0.992) {
+            gloss = 1.0 - nm.a;
+        }
+#endif
         let amount = gloss * f32(#{ENH_SPECULAR_STRENGTH}) / 1000.0;
         rgb = min(rgb + enh_specular(vs_in.world_position.xyz, px_n) * amount, vec3<f32>(1.0));
     }

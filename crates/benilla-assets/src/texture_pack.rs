@@ -58,8 +58,9 @@ pub(crate) fn pack_chain(name: &str) -> Option<BlpMipChain> {
     pack_file_chain(&pack_bytes(name)?)
 }
 
-/// The pack-relative stem of the generated normal map beside `name`'s diffuse:
-/// `scripts/enhance-textures/normals.py` writes `<stem>_n.png` next to each pack PNG.
+/// The pack-relative stem of the generated material map beside `name`'s diffuse:
+/// `scripts/enhance-textures/normals.py` writes the tangent normal as `<stem>_n.png` next to each
+/// pack PNG, and `roughness.py` bakes roughness into its alpha (255 where none is).
 fn normal_stem(name: &str) -> Option<String> {
     let rel = pack_relative(name)?;
     Some(format!("{}_n", rel.strip_suffix(".png")?))

@@ -193,9 +193,10 @@ pub fn shadow_debug() -> bool {
 }
 
 /// The generated-maps handshake (`docs/ENHANCED_ASSETS.md`): with [`texture_pack`] naming a dir
-/// and [`bump`] on, the pack's `<stem>_n.png` normal maps replace the bump's brightness guess on
-/// the surfaces it covers. No switch of its own: the pack brings the maps, the bump knob turns
-/// relief on and scales it.
+/// and [`bump`] on, the pack's `<stem>_n.png` material maps replace the bump's brightness guess
+/// on the surfaces they cover, and under [`specular`] the roughness baked into their alpha
+/// replaces the gloss guess the same way. No switch of its own: the pack brings the maps, the
+/// bump knob turns relief on and scales it.
 pub fn normal_maps() -> bool {
     bump().is_some() && texture_pack().is_some()
 }

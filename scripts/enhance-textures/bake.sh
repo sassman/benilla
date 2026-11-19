@@ -158,7 +158,16 @@ for split in "$MODEL:default" "$SHARP_MODEL:sharp"; do
     --model "${split%%:*}" --in "$SRC" --out "$PACK" --only "$list" "${wrap_args[@]}"
 done
 
-# 4. Encode: every pack PNG as a BC7 KTX2 beside it, which the loader prefers
+# 4. Maps: a normal map per pack texture, then its roughness baked into that
+# map's alpha (roughness.py skips tilesets itself: terrain reads the _n alpha
+# as availability). Regenerated every bake, so a re-upscaled diffuse never
+# leaves a stale map behind.
+"$VENV/bin/python" "$REPO/scripts/enhance-textures/normals.py" \
+  --model "$REPO/benilla-config/texture-pack-models/1x-PBRify_NormalV3.pth" --dir "$PACK"
+"$VENV/bin/python" "$REPO/scripts/enhance-textures/roughness.py" \
+  --model "$REPO/benilla-config/texture-pack-models/1x-PBRify_RoughnessV2.pth" --dir "$PACK"
+
+# 5. Encode: every pack PNG as a BC7 KTX2 beside it, which the loader prefers
 # (the PNGs stay as the fallback for a half-converted pack). ctt (ctt-cli,
 # MIT/Apache-2.0/Zlib): BC7, the full generated mip chain, zstd. Colour spaces
 # are pinned linear on both sides so no byte is transfer-converted and the mip
@@ -195,7 +204,7 @@ Image.open(sys.argv[1]).resize((1024, 1024), Image.NEAREST).save(sys.argv[2])" \
       ;;
   esac
   case "$png" in
-    *_n.png) ;; # a generated normal map: unit-length vectors, alpha kept opaque
+    *_n.png) ;; # a material map: unit-length normal in RGB, roughness in alpha, as-is
     [Tt]ileset/*)
       stem="${png%.png}"
       case "$stem" in
