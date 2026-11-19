@@ -187,3 +187,34 @@ no colour drift.
 
 **Opened.** `bake.sh` still stops short of the normal-map step, so a full rebake leaves
 `_n.png` stale; the new `--only` flag on `normals.py` makes wiring it in cheap.
+
+### assets-06-ktx2
+
+Both sides of the handshake: the bake encodes every pack texture, diffuse and `_n` alike,
+to BC7 KTX2 with a full mip chain and zstd beside the PNG (`ctt`, MIT/Apache/Zlib), and
+the engine serves `<stem>.ktx2` ahead of `<stem>.png` on every pack probe, uploading the
+blocks through the reference's own BC passthrough. Terrain layer size became per tile on
+the way: 1024 only where a layer actually comes from the pack, the reference 256 DXT
+passthrough otherwise, so non-pack zones stop paying for the pack entirely. A tile mixing
+pack and vanilla layers takes the decoded path, logged per tile; the bake gained the
+shared tilesets the pilot zones' ADTs reference, which turns mixing into a border case.
+Matte tilesets bake their alpha stomp in, since BC7 blocks take no per-texel write at
+runtime.
+
+**Results.** On the Durotar scene the layer arrays cost ~63 MiB as BC7 against ~251 MiB
+decoded from PNG and ~10 MiB with the pack off — the 4x cut — and pack-on loading now
+settles in pack-off time, the PNG decode and CPU mip pass being gone. Quality holds: BC7
+against PNG moves `durotar-noon` by MAE 0.336 with no banding on the painted sand
+gradients, and BC7 normal maps light the cracked clay indistinguishably. With every
+switch unset both captures stay byte-identical to the pre-change build. A forced mixed
+tile matched the all-BC7 frame exactly: BC7's decode is fully specified, so the CPU
+fallback and the GPU agree.
+
+**Found by this iteration.** ctt's default straight-alpha pipeline destroys RGB wherever
+alpha is low — and WMO walls carry blend weights there, so whole walls rendered black
+until the bake pinned `--input-alpha opaque`. And its sRGB default filters mips in linear
+light where the engine's policy is gamma bytes, so the bake pins linear in and out.
+
+**Opened.** BC5 normal maps would halve the normal array again but need an availability
+signal that does not ride in alpha; the pack-src manifest is stale for the newly baked
+shared tilesets until a full bake rerun.
