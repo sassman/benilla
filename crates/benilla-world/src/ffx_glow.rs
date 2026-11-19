@@ -398,10 +398,25 @@ impl SpecializedRenderPipeline for FfxCombinePipeline {
             vertex: self.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
-                shader_defs: if key.gamma_out {
-                    vec!["GAMMA_OUT".into()]
-                } else {
-                    vec![]
+                shader_defs: {
+                    let mut defs: Vec<bevy::shader::ShaderDefVal> = vec![];
+                    if key.gamma_out {
+                        defs.push("GAMMA_OUT".into());
+                    }
+                    // Fork enhancement: the colour grade, its amounts in thousandths.
+                    if let Some(grade) = benilla_enhanced::grade() {
+                        let milli = |v: f32| (v * 1000.0).round() as u32;
+                        defs.push("WOW_ENH_GRADE".into());
+                        defs.push(bevy::shader::ShaderDefVal::UInt(
+                            "ENH_GRADE_CONTRAST".into(),
+                            milli(grade.contrast),
+                        ));
+                        defs.push(bevy::shader::ShaderDefVal::UInt(
+                            "ENH_GRADE_SATURATION".into(),
+                            milli(grade.saturation),
+                        ));
+                    }
+                    defs
                 },
                 entry_point: Some(entry.into()),
                 targets: vec![Some(ColorTargetState {

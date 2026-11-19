@@ -74,7 +74,19 @@ fn screen_space_dither(frag_coord: vec2<f32>) -> vec3<f32> {
 
 // The combine's exit: dither in gamma space, where the present-encode rounds, then the frame's
 // one decode, which the sRGB present-encode reverses byte-exactly; none under `GAMMA_OUT`.
-fn combine_out(outg: vec3<f32>, alpha: f32, frag_coord: vec2<f32>) -> vec4<f32> {
+fn combine_out(scene_g: vec3<f32>, alpha: f32, frag_coord: vec2<f32>) -> vec4<f32> {
+#ifdef WOW_ENH_GRADE
+    // Fork enhancement: a grade on the gamma bytes, the last thing before the frame leaves. Each
+    // channel moves part of the way onto an S-curve, then the colour moves away from its own
+    // grey. Both amounts arrive in thousandths, since a shader def carries no float.
+    let contrast = f32(#{ENH_GRADE_CONTRAST}) / 1000.0;
+    let saturation = f32(#{ENH_GRADE_SATURATION}) / 1000.0;
+    let curved = mix(scene_g, smoothstep(vec3<f32>(0.0), vec3<f32>(1.0), scene_g), contrast);
+    let grey = dot(curved, vec3<f32>(0.299, 0.587, 0.114));
+    let outg = mix(vec3<f32>(grey), curved, saturation);
+#else
+    let outg = scene_g;
+#endif
     let dithered = clamp(
         outg + screen_space_dither(frag_coord) * step(0.5, ffx.lane.w),
         vec3<f32>(0.0),

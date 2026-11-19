@@ -66,6 +66,35 @@ pub fn shadow_night() -> bool {
     on(&ON, "WOW_ENH_SHADOW_NIGHT")
 }
 
+/// The colour grade's two amounts, see [`grade`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grade {
+    /// How far each channel moves onto an S-curve, 0 (none) to 1.
+    pub contrast: f32,
+    /// The distance from grey, 1 unchanged, 0 greyscale, up to 2.
+    pub saturation: f32,
+}
+
+/// `WOW_ENH_GRADE=1`: a contrast curve and a saturation scale on the final frame, where the
+/// reference shows the scene's bytes as lit. `WOW_ENH_GRADE_CONTRAST=<0..1>` (0.25 when unset)
+/// and `WOW_ENH_GRADE_SATURATION=<0..2>` (1.15 when unset) tune it.
+pub fn grade() -> Option<Grade> {
+    static V: OnceLock<Option<Grade>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        let amount = |var: &str, default: f32, max: f32| {
+            std::env::var(var)
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(default, |v| v.clamp(0.0, max))
+        };
+        on(&ON, "WOW_ENH_GRADE").then(|| Grade {
+            contrast: amount("WOW_ENH_GRADE_CONTRAST", 0.25, 1.0),
+            saturation: amount("WOW_ENH_GRADE_SATURATION", 1.15, 2.0),
+        })
+    })
+}
+
 /// `WOW_ENH_SHADOW_DEBUG=1`: terrain draws the sun's visibility as grey, the instrument for what
 /// the shadow map holds.
 pub fn shadow_debug() -> bool {
