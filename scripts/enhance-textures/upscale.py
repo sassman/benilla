@@ -4,7 +4,8 @@
 Walks --in for .png files, upscales each by the model's own scale factor, and
 writes RGBA PNGs to --out mirroring the directory layout. Alpha is handled
 separately from RGB, and every image is padded before the model sees it:
-wrap-around for tileable paths (Tileset/), mirror for everything else.
+wrap-around for tileable paths (Tileset/ plus any --wrap-prefix), mirror for
+everything else.
 """
 
 import argparse
@@ -30,6 +31,11 @@ def bleed_color(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     covered = alpha > 0
     if covered.all() or not covered.any():
         return rgb
+    # A cutout mask reaches full opacity somewhere; WMO surfaces instead carry
+    # a low-valued alpha (a spec or blend weight) over meaningful RGB, and
+    # bleeding there would paint over the visible art.
+    if alpha.max() < 1.0:
+        return rgb
     rgb = rgb.copy()
     rgb[~covered] = 0.0
     weight = covered.astype(np.float32)
@@ -49,10 +55,13 @@ def bleed_color(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     return rgb
 
 
-def pad_mode(rel: Path) -> str:
-    # Tilesets repeat across the terrain, so their true neighbourhood is the
-    # image itself wrapped; anything else gets a seam-free mirror instead.
-    return "wrap" if rel.parts and rel.parts[0] == "Tileset" else "reflect"
+def pad_mode(rel: Path, wrap_prefixes: tuple[str, ...]) -> str:
+    # Tilesets repeat across the terrain and WMO wall/roof textures repeat
+    # across building faces, so their true neighbourhood is the image itself
+    # wrapped; anything else gets a seam-free mirror instead. Archive paths
+    # mix cases, so the prefixes compare case-insensitively.
+    rel_lower = rel.as_posix().lower()
+    return "wrap" if rel_lower.startswith(wrap_prefixes) else "reflect"
 
 
 def run_model(model, img: np.ndarray, device: torch.device) -> np.ndarray:
@@ -79,14 +88,14 @@ def upscale_alpha(model, alpha: np.ndarray, pad: int, mode: str, scale: int,
 
 
 def upscale_file(model, src: Path, dst: Path, rel: Path, scale: int,
-                 device: torch.device) -> None:
+                 device: torch.device, wrap_prefixes: tuple[str, ...]) -> None:
     img = np.asarray(Image.open(src).convert("RGBA"), dtype=np.float32) / 255.0
     rgb, alpha = img[:, :, :3], img[:, :, 3]
     h, w = alpha.shape
     # reflect padding cannot exceed the image extent minus one; tiny textures
     # just get what context they have.
     pad = min(PAD, h - 1, w - 1)
-    mode = pad_mode(rel)
+    mode = pad_mode(rel, wrap_prefixes)
 
     rgb = bleed_color(rgb, alpha)
     rgb_up = run_model(model, np.pad(rgb, ((pad, pad), (pad, pad), (0, 0)), mode=mode), device)
@@ -108,7 +117,11 @@ def main() -> int:
     ap.add_argument("--in", dest="in_dir", required=True, help="input directory of PNGs")
     ap.add_argument("--out", dest="out_dir", required=True, help="output directory")
     ap.add_argument("--device", default=None, help="torch device override (mps, cpu, ...)")
+    ap.add_argument("--wrap-prefix", action="append", default=[],
+                    help="path prefix (relative to --in, /-separated) whose textures "
+                         "tile and get wrap padding, like Tileset/ always does; repeatable")
     args = ap.parse_args()
+    wrap_prefixes = tuple(p.lower() for p in ["Tileset/", *args.wrap_prefix])
 
     device = torch.device(args.device) if args.device else torch.device(
         "mps" if torch.backends.mps.is_available() else "cpu")
@@ -129,7 +142,7 @@ def main() -> int:
     for i, src in enumerate(files, 1):
         rel = src.relative_to(in_dir)
         t0 = time.time()
-        upscale_file(model, src, out_dir / rel, rel, scale, device)
+        upscale_file(model, src, out_dir / rel, rel, scale, device, wrap_prefixes)
         print(f"[{i}/{len(files)}] {rel} ({time.time() - t0:.2f}s)")
     total = time.time() - start
     print(f"{len(files)} textures in {total:.1f}s ({total / len(files):.2f}s each)")
