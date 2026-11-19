@@ -139,6 +139,14 @@ Checked: 0.000 with the switch off, and the whole stack without it matches itera
 for byte; with it MAE 0.11 on `water-noon`, 0.000 on `felwood-night`; with the texture pack on
 `durotar-noon`, 0.60 at strength 1.
 
+Cost, from a clean build of the tag with everything else on: 60 fps at 1.5 render scale with
+and without the highlight once the machine settled (load average under 13), CPU 10.6-11.7 ms
+against 10.8-11.0 ms. Nothing measurable.
+
+On hold until the asset track's foundation is set, by the maintainer's call: normal maps on the
+entity path (`wow_model.wgsl`), and the pack's compressed loader, which the asset track took as
+`assets-06`. Its roughness maps (`assets-07`) are to replace the gloss line above.
+
 Open:
 
 - **A flat low-poly face lights up as one piece.** Without a normal map a facet has one normal,
