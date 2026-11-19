@@ -95,6 +95,22 @@ pub fn grade() -> Option<Grade> {
     })
 }
 
+/// `WOW_ENH_SHAFTS=1`: sunlight scattered in the air, marched against the sun's shadow map, so
+/// shade shows as shafts looking towards the sun. Needs [`sun_shadows`]. The value is its
+/// strength, 0 to 2, from `WOW_ENH_SHAFTS_STRENGTH` (0.7 when unset).
+pub fn light_shafts() -> Option<f32> {
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        on(&ON, "WOW_ENH_SHAFTS").then(|| {
+            std::env::var("WOW_ENH_SHAFTS_STRENGTH")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(0.7, |v| v.clamp(0.0, 2.0))
+        })
+    })
+}
+
 /// `WOW_ENH_AO=1`: screen-space ambient occlusion on the opaque world, which the reference lacks:
 /// creases, corners and the ground under objects darken. The value is its strength, 0 to 1, from
 /// `WOW_ENH_AO_STRENGTH` (0.7 when unset).
