@@ -28,6 +28,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-12-shafts` | sunlight scattered in the air, off the sun's shadow map | `WOW_ENH_SHAFTS=1`, `WOW_ENH_SHAFTS_STRENGTH` (0..2, default 0.7); needs `WOW_ENH_SUN_SHADOW` | looking towards the sun under trees: a warm haze the shadows cut into; away from the sun nearly nothing |
 | `enhanced-13-bump` | relief on ground and static scenery from the textures' own brightness | `WOW_ENH_BUMP=1`, `WOW_ENH_BUMP_STRENGTH` (0..3, default 1) | roots, cobbles and bark under a light: the painted detail catches it |
 | `enhanced-14-reflect` | water mirrors what the camera already drew | `WOW_ENH_WATER_REFLECT=1`, `WOW_ENH_WATER_REFLECT_STRENGTH` (0..1, default 1) | water seen at a flat angle: banks, huts, trunks and sky mirrored, moving with the ripples |
+| `enhanced-15-half-res` | ambient occlusion and light shafts gather at half resolution | part of `WOW_ENH_AO` and `WOW_ENH_SHAFTS` | nothing: the frame matches iteration 14; GPU time drops |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -80,14 +81,32 @@ At `enhanced-14-reflect`, built in a clean worktree:
   Undercity's Trade Quarter, everything off against everything on. No artifact; an interior
   takes no sun shadow, and what changes is the grade and ambient occlusion, which make a dim
   interior dimmer. Under `target/enhanced/final/`.
-- **Headroom is unmeasured, and smaller than the 60 fps suggests.** `WOW_NOVSYNC=1` does not
-  uncap a capture run, so there is no GPU time in isolation. In a later session, with another
-  job loading the machine (load average 37 to 78), everything off held 46 to 60 fps while
-  everything on fell to 5 to 26 fps. The idle figures above stand, but the stack degrades much
-  harder than the reference frame when the machine is busy. Measure again on an idle machine,
-  and per switch, before trusting it on weaker hardware.
+- **Headroom, by stress.** A capture run is paced to 60 fps (`WOW_NOVSYNC=1` does not uncap
+  it), so GPU cost shows only once the frame misses that pace; `WOW_RENDER_SCALE=1.5` draws
+  2.25 times the pixels and gets it there. At `enhanced-14-reflect`, everything on ran about
+  26 fps at that scale where everything off held 60, and switch by switch two passes carried it:
+  ambient occlusion alone and light shafts alone each took the frame to 22-26 fps. At native
+  size the stack sat at the 60 fps limit, and under a loaded machine (load average 37-78) it
+  fell to 5-26 fps where the reference frame held 46-60. Iteration 15 answers that, below.
 - **Not checked**: any platform but macOS/Metal (only that toolchain is installed here); a
   default tuned by play.
+
+## Half-resolution gathers (iteration 15)
+
+The stress above put the cost in two gather passes: ambient occlusion reads the depth buffer 17
+times a pixel, light shafts read the shadow map 16 times. Both now gather into a target half the
+scene's size and the composite takes the four nearest results, weighted by depth so nothing
+bleeds across an edge. The dither went from a 4x4 to a 2x2 pattern to match the four taps.
+
+- **Frame**: against the full-resolution gathers, MAE 0.05-0.07 for ambient occlusion alone,
+  0.07 for shafts alone, 0.05-0.15 with everything on; 0.000 with the switches off.
+- **Cost**, machine quiet (load average about 4), everything on: 60 fps at native size with
+  CPU 9.1-9.2 ms; at 1.5 render scale 51-56 fps (17.9-19.7 ms a frame) where iteration 14 ran
+  about 26 fps. The iteration 14 figure was taken at a load average of 6, so read it as roughly
+  twice the frame time, not an exact ratio. Ambient occlusion alone and shafts alone now hold
+  60 fps at that scale.
+- **Open**: a per-switch GPU time is still a stress inference, not a timer reading; Metal gives
+  bevy's pass timers nothing.
 
 ## Sun shadows as built (iteration 5)
 
