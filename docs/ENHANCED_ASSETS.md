@@ -139,3 +139,27 @@ Crossroads tower. One regression found: the Crossroads stone wall loses its cris
 definition to over-smoothing, the same denoising family as the gravel speckle. Opened:
 per-family model choice in the bake — a sharper, detail-preserving model for stone and
 gravel, the pipeline's documented iterate point.
+
+### assets-04-normals
+
+The roadmap's third step closes: where the pack holds `<texture>_n.png`, `WOW_ENH_BUMP`
+lights from the real tangent-space map in place of the brightness guess, on the same
+derivative-based tangent-free path, in terrain and the static pass alike. One knob —
+`ENH_BUMP_STRENGTH` scales both sources — and no new switch: map plus bump means the real
+thing, anything else keeps the guess. Characters stay smooth on purpose. The maps come
+from `scripts/enhance-textures/normals.py` (PBRify, one per pack texture, unit-length,
+neutral under cutouts); a map that fails to load falls back to the guess rather than
+wedging the region.
+
+**Results.** Relief follows real surface structure now. The thatch roofs shade per straw
+bundle, the trunk pillars show directional bark furrows with crisp rope wraps, the
+palisade logs gain grain and knots — and the guess's false relief is gone: cracked clay
+reads as etched crack lines over evenly lit plates instead of mottled stains (guess
+against map on the `durotar-noon` capture: MAE 0.390). No inverted relief against the
+13:00 sun, no shimmering, no seams where a mapped layer meets an unmapped one. With
+either switch down the frame stays byte-identical, also under sun shadows.
+
+**Cost and open.** The terrain normal array doubles the decoded layer-array memory when
+on; the KTX2/BC pack encoding opened by assets-02 covers both. A moving-light pass would
+settle the green-channel handedness beyond the still frame's evidence. The roughness map
+and its shininess term remain the roadmap's last step.
