@@ -39,6 +39,12 @@ The machine's load moves every figure by 1-2 ms between sessions, so compare wit
 | iteration 6 | 6.8-7.7 ms | 10.0-10.4 ms | - |
 | iteration 9 | 8.7-9.0 ms | 11.0-11.6 ms | 9.5-9.6 ms |
 
+With all fourteen iterations at their defaults, from a clean build of `enhanced-14-reflect`: 60 fps
+held (p99 frame time 18.2-18.6 ms, as with everything off), CPU 9.1-9.5 ms against 6.7-7.3 ms
+off in the same session, 166 draws against 94. The frame is vsync-capped, so this says the GPU
+keeps up at 3200x1800 with 4x multisampling on this machine (Apple silicon, built-in display),
+not how much headroom is left.
+
 Iterations 1-4 cost nothing measurable (6.7-7.3 ms in the first session). With the static world
 on the entity path the draw count went 94 -> 888; on the fast path it is 166. In the second
 session the fast path alone, shadows off, was worth 0.5-1 ms. GPU time is not separated out yet.
@@ -61,6 +67,18 @@ day share being 0 at night. Iteration 13: 0.000 off and 0.000 with shadows but n
 it, MAE 0.40 (`water-noon`) and 2.26 (`felwood-night`, whose floor is all roots). Iteration 14:
 0.000 off (`water-noon` again with the one stray pixel, the same one at 2257,639); with it, MAE
 1.51 (`water-noon`) and 0.03 (`felwood-night`), on the water alone.
+
+## The whole stack, checked at the end
+
+At `enhanced-14-reflect`, built in a clean worktree:
+
+- **Tests**: the whole workspace, 13734 pass, with the `glue_mgr` login tests left out (they dial
+  port 8085, which the local server holds while it runs).
+- **Indoors**: live frames in Orgrimmar's Cleft of Shadow (`.tele ragefire chasm`) and
+  Undercity's Trade Quarter, everything off against everything on. No artifact; an interior
+  takes no sun shadow, and what changes is the grade and ambient occlusion, which make a dim
+  interior dimmer. Under `target/enhanced/final/`.
+- **Not checked**: any platform but macOS/Metal; GPU time in isolation; a default tuned by play.
 
 ## Sun shadows as built (iteration 5)
 
