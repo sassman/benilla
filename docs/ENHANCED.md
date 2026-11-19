@@ -22,13 +22,21 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-06-skinned-shadow` | rigged models cast the pose they are drawn in | part of `WOW_ENH_SUN_SHADOW` | a character's shadow from above: arms, head, the gap between arm and body |
 | `enhanced-07-water-blob` | water takes the sun shadow; the blob shadow goes where the sun shadow replaces it | part of `WOW_ENH_SUN_SHADOW` | water under trees and banks; the ground at a character's feet |
 | `enhanced-08-shadow-tuning` | shadows fade out at night; strength knobs | `WOW_ENH_SHADOW_STRENGTH`, `WOW_ENH_SHADOW_WATER` (0..1, default 1), `WOW_ENH_SHADOW_NIGHT=1` | the night frame is the reference's again; shaded ground and water at a lower strength |
+| `enhanced-09-static-fast` | static scenery back on its fast path while shadows are on | part of `WOW_ENH_SUN_SHADOW` | nothing: the frame matches iteration 8; CPU time per frame drops |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
-three runs each: the frame holds 60 fps in every state, so only the CPU share separates them:
-6.8-7.7 ms with everything off, 6.7-7.3 ms with iterations 1-4, 10.0-10.4 ms with sun shadows
-(drawn submeshes 94 -> 888, the static world being back on the entity path). Runs differ by up to
-1 ms with the machine's load. GPU time is not separated out yet.
+three runs each: the frame holds 60 fps in every state, so only the CPU share separates them.
+The machine's load moves every figure by 1-2 ms between sessions, so compare within a session:
+
+| Session | Everything off | Sun shadows, entity path | Sun shadows, fast path |
+| --- | --- | --- | --- |
+| iteration 6 | 6.8-7.7 ms | 10.0-10.4 ms | - |
+| iteration 9 | 8.7-9.0 ms | 11.0-11.6 ms | 9.5-9.6 ms |
+
+Iterations 1-4 cost nothing measurable (6.7-7.3 ms in the first session). With the static world
+on the entity path the draw count went 94 -> 888; on the fast path it is 166. In the second
+session the fast path alone, shadows off, was worth 0.5-1 ms. GPU time is not separated out yet.
 
 Besides the live shots, a shader change is checked on the server-less captures (`WOW_CAPTURE`),
 which repeat byte for byte: the same scenario with the switches off must diff 0.000 against the
@@ -38,7 +46,9 @@ against iteration 4. Iteration 7: 0.000 off; MAE 5.50 and 2.08 against iteration
 the water. One `water-noon` run with the switches off came back with a single pixel off by 9 and
 a rerun came back identical, so that capture is not strictly byte-repeatable. Iteration 8:
 0.000 off; at the defaults `water-noon` is 0.000 against iteration 7 and `felwood-night` 0.000
-against the frame with per-pixel light alone (1832 pixels differ).
+against the frame with per-pixel light alone (1832 pixels differ). Iteration 9: 0.000 off; with
+shadows on, MAE 0.002 (`water-noon`, 15600 pixels) and 0.000 (`felwood-night`) against the same
+build on the entity path (`WOW_STATIC_GX=0`).
 
 ## Sun shadows as built (iteration 5)
 
@@ -69,11 +79,25 @@ models, the strength on liquid, and the day share. The day share is the referenc
 envelope (`0xce9818`); at 0 terrain and models return to the baked MCSH shade, so the night frame
 is the reference's. The strengths default to 1; the frames named "soft" use 0.6 and water 0.5.
 
+Iteration 9 put the retained static pass (`static_gx`) back to work under shadows. It draws
+outside bevy_pbr with bind groups of its own, so `static_gx/render/sun.rs` gives it both halves:
+
+- **Receiving**: bevy's light uniform, cascade array and comparison sampler bound as a third
+  group; `static_gx.wgsl` copies bevy_pbr's cascade pick, biases and Castano filter, since that
+  module is tied to bevy's own view layout and cannot be imported.
+- **Casting**: a render node after bevy's shadow pass draws every assembled region into each
+  cascade, depth only, alpha-tested for cutouts. Regions within 320 yd of the eye are assembled
+  whether the camera sees them or not, because a tree behind the camera still shades what is in
+  front of it.
+- **A bevy 0.18 trap**: its shadow specialization unwraps a tick that an entity spawned after the
+  lights' visibility check does not have yet. The static pass spawns its fade-band placements in
+  that window, so its systems now run after `CheckLightVisibility`.
+
 Open, each a later iteration:
 
-- **The static world runs on the entity path** while shadows are on (`static_gx` and the doodad
-  merge are off): the retained pass has its own pipeline, which neither casts into nor reads the
-  map. This is the CPU cost above; teaching that pass both is the fix.
+- **The doodad merge stays off** while shadows are on: a merged blob casts its cutout cards as
+  solid quads. It is the fallback for batches the retained pass declines, and cost nothing
+  measurable in the session above.
 - **Shaded water is strong**: the reference's water law has no softer shadow term to borrow, so
   the step from lit to shaded water is the full sun term. A strength factor is the knob.
 - **Magma, slime and WMO interior pools** are unlit in the reference and take no shadow.
