@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # bake.sh - the whole texture-pack bake as one command, per
 # docs/ENHANCED_ASSETS.md "The pipeline": extract list -> decode -> upscale
-# -> pack. Reruns are full rebakes: the pack is derived state, never edited.
+# -> encode -> pack. Reruns are full rebakes: the pack is derived state, never
+# edited.
 set -euo pipefail
 
 # --- config -----------------------------------------------------------------
@@ -37,6 +38,11 @@ VENV="${BAKE_VENV:-$REPO/scripts/enhance-textures/.venv}"
 # listing (archive paths, backslash-separated). One line per scope.
 CATEGORIES=(
   '^Tileset\\(Durotar|Barrens)\\[^\\]+\.blp$'              # pilot: the zones' terrain
+  # the shared tilesets the pilot zones' ADTs also reference: left out, they mix
+  # vanilla layers into nearly every tile and hold the whole tile on the decoded path
+  '^Tileset\\Generic\\(Black|UnderwaterGrass02|UnderwaterRock01)(_s)?\.blp$'
+  '^Tileset\\Westwood\\WestFallRockBase(_s)?\.blp$'
+  '^Tileset\\AlteracMtns\\AlteracDirtBase02(_s)?\.blp$'
   '^World\\Kalimdor\\Orgrimmar\\PassiveDoodads\\.*\.blp$'  # pilot: Orgrimmar props
   # orc architecture by name: every orc-named surface in the WMO texture families
   '^Dungeons\\Textures\\(walls|roof|floor|trim|ceiling|rock|wood|metal|decoration|devices|windows)\\[^\\]*orc[^\\]*\.blp$'
@@ -152,5 +158,61 @@ for split in "$MODEL:default" "$SHARP_MODEL:sharp"; do
     --model "${split%%:*}" --in "$SRC" --out "$PACK" --only "$list" "${wrap_args[@]}"
 done
 
+# 4. Encode: every pack PNG as a BC7 KTX2 beside it, which the loader prefers
+# (the PNGs stay as the fallback for a half-converted pack). ctt (ctt-cli,
+# MIT/Apache-2.0/Zlib): BC7, the full generated mip chain, zstd. Colour spaces
+# are pinned linear on both sides so no byte is transfer-converted and the mip
+# chain is filtered in gamma bytes, exactly as the engine generates a PNG's
+# mips; the engine uploads the payload as Unorm whatever the container tags.
+# Alpha is pinned opaque because our alpha is never transparency (a WMO's is a
+# blend weight, a tileset's the sheen mask): under the straight default the
+# encoder treats RGB beneath low alpha as don't-care and renders those
+# surfaces black, while opaque filters and encodes every channel on its own
+# and still carries the alpha bytes through.
+# A base tileset diffuse with no _s specular sibling is a matte terrain layer:
+# the engine's decoded path stomps its sheen mask (alpha) to 0 per texel,
+# which BC7 blocks cannot take at runtime, so the stomp bakes in here via the
+# alpha-zeroing swizzle. The pack's _s scope mirrors the chain's, so a missing
+# sibling in the pack means a missing variant in the chain.
+command -v ctt > /dev/null || { echo "bake: ctt not found (cargo install ctt-cli --locked)" >&2; exit 1; }
+encoded=0
+while IFS= read -r png; do
+  args=()
+  src="$PACK/$png"
+  case "$png" in
+    [Tt]ileset/*)
+      # A terrain array has one mip-0 edge per tile, so a tileset below the pack's 1024 blocks
+      # the whole tile's BC7 passthrough; the engine NEAREST-upsamples small sources on its
+      # decoded path, and the bake does the same before encoding (Black is 16-64 after 4x).
+      if [ "$("$VENV/bin/python" -I -c "from PIL import Image; import sys; print(Image.open(sys.argv[1]).width)" "$src")" -lt 1024 ]; then
+        mkdir -p "$work/resized/$(dirname "$png")"
+        "$VENV/bin/python" -I -c "
+from PIL import Image; import sys
+Image.open(sys.argv[1]).resize((1024, 1024), Image.NEAREST).save(sys.argv[2])" \
+          "$src" "$work/resized/$png"
+        src="$work/resized/$png"
+      fi
+      ;;
+  esac
+  case "$png" in
+    *_n.png) ;; # a generated normal map: unit-length vectors, alpha kept opaque
+    [Tt]ileset/*)
+      stem="${png%.png}"
+      case "$stem" in
+        *_[Ss]) ;; # the specular variant itself keeps its sheen-mask alpha
+        *) [ -e "$PACK/${stem}_s.png" ] || args+=(--swizzle rgb0) ;;
+      esac
+      ;;
+  esac
+  # The guarded expansion keeps `set -u` happy on an empty array under bash 3.2; ctt's per-file
+  # progress goes to stderr, kept in the work dir so a failure's message survives the quieting.
+  ctt "$src" -o "$PACK/${png%.png}.ktx2" -f bc7 --mipmap --zstd \
+    --input-color-space linear --output-color-space linear --input-alpha opaque \
+    ${args[@]+"${args[@]}"} \
+    > /dev/null 2>> "$work/encode.log" \
+    || { echo "bake: encode failed for $png:" >&2; tail -5 "$work/encode.log" >&2; exit 1; }
+  encoded=$((encoded + 1))
+done < <(cd "$PACK" && find . -name '*.png' | sed 's|^\./||')
+
 baked=$(find "$PACK" -name '*.png' | wc -l | tr -d ' ')
-echo "bake: $listed listed, $extracted extracted, $failed failed, $baked in pack, $((SECONDS - start))s"
+echo "bake: $listed listed, $extracted extracted, $failed failed, $baked in pack ($encoded encoded), $((SECONDS - start))s"

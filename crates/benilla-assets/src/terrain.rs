@@ -16,29 +16,23 @@ use bevy::render::render_resource::{
 /// Every layer's edge in the tile array; Elwynn's ground BLPs are natively 256² with 9 mips.
 pub(crate) const LAYER_TEX_SIZE: u32 = 256;
 
-/// Per-layer mip count, the authored count at 256²: 256 down to 1 (`0x5a4ac0`).
-pub(crate) const LAYER_MIP_COUNT: u32 = 9;
-
-/// The per-layer edge this run packs at: [`LAYER_TEX_SIZE`] on the reference path; 1024 with the
-/// fork's texture pack active, so its 4x-upscaled tilesets keep their texels instead of being
-/// minified straight back (`docs/ENHANCED_ASSETS.md`, the Razor Hill finding). Every size the
-/// arrays derive goes through here, never through the constant, so the two paths cannot mix.
-pub(crate) fn layer_tex_size() -> u32 {
-    match benilla_enhanced::texture_pack() {
-        Some(_) => 4 * LAYER_TEX_SIZE,
-        None => LAYER_TEX_SIZE,
+/// The per-layer edge a tile packs at: 4x [`LAYER_TEX_SIZE`] where a layer came from the fork's
+/// texture pack, whose 4x-upscaled tilesets would otherwise be minified straight back
+/// (`docs/ENHANCED_ASSETS.md`, the Razor Hill finding); the reference [`LAYER_TEX_SIZE`]
+/// otherwise. Per tile, not per run: a tile of untouched vanilla layers keeps the reference's
+/// 256 array and its block passthrough even with the pack on. Every size the arrays derive goes
+/// through here, never through the constant, so the two paths cannot mix.
+pub(crate) fn layer_tex_size(layers: &[RawLayer]) -> u32 {
+    if layers.iter().any(|l| l.from_pack) {
+        4 * LAYER_TEX_SIZE
+    } else {
+        LAYER_TEX_SIZE
     }
 }
 
-/// Per-layer mip count for [`layer_tex_size`]: the full chain down to 1x1 on either path.
-pub(crate) fn layer_mip_count() -> u32 {
-    match benilla_enhanced::texture_pack() {
-        Some(_) => {
-            let size = layer_tex_size();
-            benilla_formats::full_mip_count(size, size) as u32
-        }
-        None => LAYER_MIP_COUNT,
-    }
+/// Per-layer mip count at `size`: the full chain down to 1x1 on either path.
+fn layer_mip_count(size: u32) -> u32 {
+    benilla_formats::full_mip_count(size, size) as u32
 }
 
 /// Non-sRGB, so sampling does not linearize and shader math stays in gamma byte space, as in the
@@ -53,6 +47,7 @@ fn block_color_format(texels: BlpTexels) -> TextureFormat {
         BlpTexels::Bc1 => TextureFormat::Bc1RgbaUnorm,
         BlpTexels::Bc2 => TextureFormat::Bc2RgbaUnorm,
         BlpTexels::Bc3 => TextureFormat::Bc3RgbaUnorm,
+        BlpTexels::Bc7 => TextureFormat::Bc7RgbaUnorm,
         BlpTexels::Rgba8Unorm => TextureFormat::Rgba8Unorm,
     }
 }
@@ -103,40 +98,44 @@ pub(crate) struct RawLayer {
     pub(crate) chain: BlpMipChain,
     /// No `_s` specular variant exists, so the sheen mask must read 0.
     pub(crate) matte: bool,
+    /// The bytes came from the fork's texture pack, which lifts the tile's array edge
+    /// ([`layer_tex_size`]); always false with the switch unset.
+    pub(crate) from_pack: bool,
 }
 
-/// A tile's layer array: LayerMajor bytes, their format and level count.
+/// A tile's layer array: LayerMajor bytes, their format, level count and per-layer edge.
 pub(crate) struct PackedLayers {
     pub(crate) data: Vec<u8>,
     pub(crate) format: TextureFormat,
     pub(crate) mip_count: u32,
+    pub(crate) size: u32,
 }
 
 /// The block form the whole tile's layer array can upload in, or `None` to decode. Every layer
-/// needs the same block form, natively [`layer_tex_size`]², a full [`layer_mip_count`] chain of
-/// exactly the sizes the form implies (checked in release: a wrong byte count corrupts every later
-/// layer instead of failing), and no matte stomp. [`crate::gpu_blp::bc_supported`] gates it all,
-/// so `WOW_NO_BC=1`, a device without BC and every headless test take the decoded path. With the
-/// texture pack active no BLP is natively 1024², so every tile decodes and upsamples into the
-/// larger slot.
-fn passthrough_form(layers: &[RawLayer], bc_supported: bool) -> Option<BlpTexels> {
+/// needs the same block form, natively `size`², a full [`layer_mip_count`] chain of exactly the
+/// sizes the form implies (checked in release: a wrong byte count corrupts every later layer
+/// instead of failing), and no matte stomp — except in BC7, the pack's own encoding, where the
+/// bake already stomped the sheen mask into the blocks, which no per-texel write can touch.
+/// [`crate::gpu_blp::bc_supported`] gates it all, so `WOW_NO_BC=1`, a device without BC and
+/// every headless test take the decoded path. A tile that mixes pack and vanilla layers mixes
+/// forms (or sizes) and decodes, at today's cost, only along those borders.
+fn passthrough_form(layers: &[RawLayer], size: u32, bc_supported: bool) -> Option<BlpTexels> {
     if !bc_supported {
         return None;
     }
-    let size = layer_tex_size();
-    let mips = layer_mip_count() as usize;
+    let mips = layer_mip_count(size) as usize;
     let form = layers.first()?.chain.texels;
     let uniform = form.is_block_compressed()
         && layers.iter().all(|l| {
             l.chain.texels == form
-                && !l.matte
+                && (!l.matte || form == BlpTexels::Bc7)
                 && l.chain.width == size
                 && l.chain.height == size
                 && l.chain.mips.len() >= mips
                 && l.chain.mips[..mips]
                     .iter()
                     .enumerate()
-                    .all(|(i, level)| level.len() == form_level_bytes(form, i as u32))
+                    .all(|(i, level)| level.len() == form_level_bytes(form, i as u32, size))
         });
     uniform.then_some(form)
 }
@@ -150,14 +149,14 @@ pub(crate) fn pack_layers(fallback: [u8; 4], layers: Vec<RawLayer>) -> PackedLay
 
 /// [`pack_layers`] with device support passed in, so a headless test can reach the block path.
 fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedLayers {
-    if let Some(form) = passthrough_form(&layers, bc_supported) {
-        let per_layer: usize = (0..layer_mip_count())
-            .map(|i| form_level_bytes(form, i))
-            .sum();
+    let size = layer_tex_size(&layers);
+    if let Some(form) = passthrough_form(&layers, size, bc_supported) {
+        let mips = layer_mip_count(size);
+        let per_layer: usize = (0..mips).map(|i| form_level_bytes(form, i, size)).sum();
         let mut data = Vec::with_capacity((layers.len() + 1) * per_layer);
-        data.extend_from_slice(&solid_block_chain(form, fallback));
+        data.extend_from_slice(&solid_block_chain(form, fallback, size));
         for layer in &layers {
-            for level in layer.chain.mips.iter().take(layer_mip_count() as usize) {
+            for level in layer.chain.mips.iter().take(mips as usize) {
                 data.extend_from_slice(level);
             }
         }
@@ -165,16 +164,17 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
         return PackedLayers {
             data,
             format: block_color_format(form),
-            mip_count: layer_mip_count(),
+            mip_count: mips,
+            size,
         };
     }
 
-    let fb = solid_layer_chain(fallback);
+    let fb = solid_layer_chain(fallback, size);
     let mip_count = fb.mip_count;
     let mut data = fb.chain;
     for layer in layers {
         let matte = layer.matte;
-        let mut packed = chain_to_layer(layer.chain.into_rgba8(), layer_tex_size());
+        let mut packed = chain_to_layer(layer.chain.into_rgba8(), size);
         if matte {
             packed
                 .chain
@@ -189,6 +189,7 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
         data,
         format: color_format(),
         mip_count,
+        size,
     }
 }
 
@@ -197,36 +198,88 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
 pub(crate) const NORMAL_NEUTRAL: [u8; 4] = [128, 128, 255, 0];
 
 /// Fork enhancement (`benilla_enhanced::normal_maps`): the tile's generated normal maps as a
-/// second array, layer-parallel to the colour one so the shader reuses the vertex indices. A
-/// layer the pack has no map for fills neutral; a pack map decodes opaque, so the blended alpha
-/// is the per-pixel availability. Always decoded RGBA8: the maps are PNGs, never blocks.
-pub(crate) fn pack_normal_layers(chains: Vec<Option<BlpMipChain>>) -> PackedLayers {
-    let fb = solid_layer_chain(NORMAL_NEUTRAL);
+/// second array, layer-parallel to the colour one so the shader reuses the vertex indices, at
+/// the colour array's `size`. A layer the pack has no map for fills neutral; a pack map encodes
+/// opaque, so the blended alpha is the per-pixel availability. Baked BC7 maps pass through as
+/// blocks, the neutral fill synthesised in kind; a PNG map, or a device without BC, decodes.
+pub(crate) fn pack_normal_layers(chains: Vec<Option<BlpMipChain>>, size: u32) -> PackedLayers {
+    pack_normals(chains, size, crate::gpu_blp::bc_supported())
+}
+
+/// [`pack_normal_layers`] with device support passed in, so a headless test can reach both paths.
+fn pack_normals(chains: Vec<Option<BlpMipChain>>, size: u32, bc_supported: bool) -> PackedLayers {
+    let mips = layer_mip_count(size);
+    // The passthrough asks the colour array's questions of the maps that exist; the missing ones
+    // synthesise, so they never block it.
+    let bc7 = bc_supported
+        && chains.iter().any(|c| c.is_some())
+        && chains.iter().flatten().all(|c| {
+            c.texels == BlpTexels::Bc7
+                && c.width == size
+                && c.height == size
+                && c.mips.len() >= mips as usize
+                && c.mips[..mips as usize]
+                    .iter()
+                    .enumerate()
+                    .all(|(i, level)| {
+                        level.len() == form_level_bytes(BlpTexels::Bc7, i as u32, size)
+                    })
+        });
+    if bc7 {
+        let per_layer: usize = (0..mips)
+            .map(|i| form_level_bytes(BlpTexels::Bc7, i, size))
+            .sum();
+        let neutral = solid_block_chain(BlpTexels::Bc7, NORMAL_NEUTRAL, size);
+        let mut data = Vec::with_capacity((chains.len() + 1) * per_layer);
+        data.extend_from_slice(&neutral);
+        for chain in &chains {
+            match chain {
+                Some(c) => c.mips[..mips as usize]
+                    .iter()
+                    .for_each(|level| data.extend_from_slice(level)),
+                None => data.extend_from_slice(&neutral),
+            }
+        }
+        return PackedLayers {
+            data,
+            format: block_color_format(BlpTexels::Bc7),
+            mip_count: mips,
+            size,
+        };
+    }
+
+    let fb = solid_layer_chain(NORMAL_NEUTRAL, size);
     let mip_count = fb.mip_count;
     let mut data = fb.chain;
     for chain in chains {
         match chain {
-            Some(c) => data.extend_from_slice(&chain_to_layer(c, layer_tex_size()).chain),
-            None => data.extend_from_slice(&solid_layer_chain(NORMAL_NEUTRAL).chain),
+            Some(c) => data.extend_from_slice(&chain_to_layer(c.into_rgba8(), size).chain),
+            None => data.extend_from_slice(&solid_layer_chain(NORMAL_NEUTRAL, size).chain),
         }
     }
     PackedLayers {
         data,
         format: color_format(),
         mip_count,
+        size,
     }
 }
 
-/// Bytes of one layer's array level in `form`, shared by the check, the packer and the fallback.
-fn form_level_bytes(form: BlpTexels, level: u32) -> usize {
-    let w = (layer_tex_size() >> level).max(1);
+/// Bytes of one layer's array level in `form` at a `size`² mip 0, shared by the check, the
+/// packer and the fallback.
+fn form_level_bytes(form: BlpTexels, level: u32, size: u32) -> usize {
+    let w = (size >> level).max(1);
     form.level_bytes(w, w)
 }
 
 /// One solid 4x4 block in `form`: a DXT1 colour half with `c0` the RGB565 colour, `c1` 0 and every
-/// index 0, after `Bc2`/`Bc3`'s alpha. `Bc1` has no alpha, so its placeholder samples opaque and
+/// index 0, after `Bc2`/`Bc3`'s alpha; BC7 takes mode 5, whose one subset and equal endpoints read
+/// the colour under every index. `Bc1` has no alpha, so its placeholder samples opaque and
 /// takes the sheen; layer 0 is only sampled when an MTEX texture fails to read.
 fn solid_block(form: BlpTexels, rgba: [u8; 4]) -> Vec<u8> {
+    if form == BlpTexels::Bc7 {
+        return solid_bc7_block(rgba).to_vec();
+    }
     let c = ((rgba[0] as u16 >> 3) << 11) | ((rgba[1] as u16 >> 2) << 5) | (rgba[2] as u16 >> 3);
     let color = [c as u8, (c >> 8) as u8, 0, 0, 0, 0, 0, 0];
     let mut block = match form {
@@ -234,28 +287,44 @@ fn solid_block(form: BlpTexels, rgba: [u8; 4]) -> Vec<u8> {
         BlpTexels::Bc2 => vec![(rgba[3] >> 4) * 0x11; 8],
         // DXT5: `a0 == a1` and every 3-bit index 0, so every texel reads `a0` under either mode.
         BlpTexels::Bc3 => vec![rgba[3], rgba[3], 0, 0, 0, 0, 0, 0],
-        BlpTexels::Bc1 | BlpTexels::Rgba8Unorm => Vec::new(),
+        BlpTexels::Bc1 | BlpTexels::Bc7 | BlpTexels::Rgba8Unorm => Vec::new(),
     };
     block.extend_from_slice(&color);
     block
 }
 
+/// A solid BC7 block, mode 5: rotation 0, both 7-bit endpoints the colour's high bits, both
+/// 8-bit alphas exact, every index 0. A 7-bit endpoint decodes `(e << 1) | (e >> 6)`, within one
+/// step of the colour, and alpha is exact — mode 5 is the one mode with 8-bit alpha endpoints.
+fn solid_bc7_block(rgba: [u8; 4]) -> [u8; 16] {
+    let mut bits: u128 = 1 << 5; // mode 5, then 2 rotation bits of 0
+    let mut at = 8;
+    for c in &rgba[..3] {
+        let e = u128::from(c >> 1);
+        bits |= (e | (e << 7)) << at; // both endpoints of the channel
+        at += 14;
+    }
+    bits |= (u128::from(rgba[3]) | (u128::from(rgba[3]) << 8)) << at;
+    // The remaining 62 bits, two 31-bit all-zero index fields, stay 0.
+    bits.to_le_bytes()
+}
+
 /// The block form of [`solid_layer_chain`], for layer 0 of a passthrough array.
-fn solid_block_chain(form: BlpTexels, rgba: [u8; 4]) -> Vec<u8> {
+fn solid_block_chain(form: BlpTexels, rgba: [u8; 4], size: u32) -> Vec<u8> {
     let block = solid_block(form, rgba);
     let mut out = Vec::new();
-    for level in 0..layer_mip_count() {
+    for level in 0..layer_mip_count(size) {
         // A level below 4x4 still takes one whole block, as the authored chains do.
-        for _ in 0..(form_level_bytes(form, level) / block.len()) {
+        for _ in 0..(form_level_bytes(form, level, size) / block.len()) {
             out.extend_from_slice(&block);
         }
     }
     out
 }
 
-/// The decoded fallback layer 0: one colour at every level.
-pub(crate) fn solid_layer_chain(rgba: [u8; 4]) -> LayerTexture {
-    let (size, mip_count) = (layer_tex_size(), layer_mip_count());
+/// The decoded fallback layer 0: one colour at every level of a `size`² chain.
+pub(crate) fn solid_layer_chain(rgba: [u8; 4], size: u32) -> LayerTexture {
+    let mip_count = layer_mip_count(size);
     let mut chain = Vec::with_capacity(mip_chain_byte_size(size, mip_count));
     for level in 0..mip_count {
         let w = (size >> level).max(1);
@@ -291,12 +360,14 @@ pub(crate) fn extend_nearest(out: &mut Vec<u8>, src: &[u8], sw: u32, sh: u32, dw
     out.extend_from_slice(resized.as_raw());
 }
 
-/// The tile's packed ground layers as a repeating, mipmapped `2d_array`.
-pub(crate) fn layer_array_image(size: u32, layer_count: u32, packed: PackedLayers) -> Image {
+/// The tile's packed ground layers as a repeating, mipmapped `2d_array`, at the edge the packer
+/// chose.
+pub(crate) fn layer_array_image(layer_count: u32, packed: PackedLayers) -> Image {
     let PackedLayers {
         data,
         format,
         mip_count,
+        size,
     } = packed;
     let mut image = array_image(size, layer_count, format);
     image.data = Some(data);
@@ -356,6 +427,9 @@ fn array_image(size: u32, layer_count: u32, format: TextureFormat) -> Image {
 mod tests {
     use super::*;
 
+    /// Per-layer mip count, the authored count at 256²: 256 down to 1 (`0x5a4ac0`).
+    const LAYER_MIP_COUNT: u32 = 9;
+
     /// A synthetic BLP mip chain: `mips` authored levels of a solid grey fill at `size²`.
     fn synthetic_chain(size: u32, mips: u32) -> BlpMipChain {
         let levels = (0..mips)
@@ -395,7 +469,7 @@ mod tests {
 
     #[test]
     fn solid_layer_chain_is_one_colour_at_every_mip() {
-        let layer = solid_layer_chain([10, 20, 30, 40]);
+        let layer = solid_layer_chain([10, 20, 30, 40], LAYER_TEX_SIZE);
         assert_eq!(
             layer.chain.len(),
             mip_chain_byte_size(LAYER_TEX_SIZE, LAYER_MIP_COUNT)
@@ -412,12 +486,12 @@ mod tests {
     fn layer_array_image_has_the_expected_shape() {
         let bytes = vec![0u8; 3 * mip_chain_byte_size(LAYER_TEX_SIZE, LAYER_MIP_COUNT)];
         let img = layer_array_image(
-            LAYER_TEX_SIZE,
             3,
             PackedLayers {
                 data: bytes,
                 format: color_format(),
                 mip_count: LAYER_MIP_COUNT,
+                size: LAYER_TEX_SIZE,
             },
         );
         assert_eq!(img.texture_descriptor.size.width, LAYER_TEX_SIZE);
@@ -445,15 +519,23 @@ mod tests {
         RawLayer {
             chain: block_chain(form, size, mips),
             matte,
+            from_pack: form == BlpTexels::Bc7,
         }
     }
 
-    /// With the pack switch unset, the selector is the reference's: 256² and the 9-level chain.
+    /// The per-tile selector: a tile with no pack layer packs at the reference 256² with the
+    /// 9-level chain, whatever the pack switch; only a pack layer lifts the tile to 1024².
     #[test]
-    fn the_selector_is_the_reference_without_the_pack() {
-        assert!(benilla_enhanced::texture_pack().is_none());
-        assert_eq!(layer_tex_size(), LAYER_TEX_SIZE);
-        assert_eq!(layer_mip_count(), LAYER_MIP_COUNT);
+    fn the_selector_is_the_reference_for_a_tile_without_pack_layers() {
+        let vanilla = vec![raw(BlpTexels::Bc1, 256, 9, false)];
+        assert_eq!(layer_tex_size(&vanilla), LAYER_TEX_SIZE);
+        assert_eq!(layer_mip_count(LAYER_TEX_SIZE), LAYER_MIP_COUNT);
+        assert_eq!(layer_tex_size(&[]), LAYER_TEX_SIZE);
+        let packed = vec![
+            raw(BlpTexels::Bc1, 256, 9, false),
+            raw(BlpTexels::Bc7, 1024, 11, false),
+        ];
+        assert_eq!(layer_tex_size(&packed), 4 * LAYER_TEX_SIZE);
     }
 
     /// The layer chain is the full 256 chain, 256 down to 1 (`0x5a4ac0`).
@@ -473,54 +555,78 @@ mod tests {
                 raw(BlpTexels::Bc2, 256, 9, false),
             ]
         };
-        assert_eq!(passthrough_form(&ok(), true), Some(BlpTexels::Bc2));
+        assert_eq!(passthrough_form(&ok(), 256, true), Some(BlpTexels::Bc2));
 
         // No device support.
-        assert_eq!(passthrough_form(&ok(), false), None);
+        assert_eq!(passthrough_form(&ok(), 256, false), None);
         // Mixed block forms, the common case: a `_s` variant is DXT3, a base without one DXT1.
         let mixed = vec![
             raw(BlpTexels::Bc1, 256, 9, false),
             raw(BlpTexels::Bc2, 256, 9, false),
         ];
-        assert_eq!(passthrough_form(&mixed, true), None);
+        assert_eq!(passthrough_form(&mixed, 256, true), None);
         // Not natively 256².
         let small = vec![raw(BlpTexels::Bc2, 128, 8, false)];
-        assert_eq!(passthrough_form(&small, true), None);
+        assert_eq!(passthrough_form(&small, 256, true), None);
         // A short chain.
         let short = vec![raw(BlpTexels::Bc2, 256, 5, false)];
-        assert_eq!(passthrough_form(&short, true), None);
-        // A matte layer.
+        assert_eq!(passthrough_form(&short, 256, true), None);
+        // A matte layer: blocked in DXT, passed in BC7, where the bake stomped the sheen mask.
         let matte = vec![raw(BlpTexels::Bc2, 256, 9, true)];
-        assert_eq!(passthrough_form(&matte, true), None);
+        assert_eq!(passthrough_form(&matte, 256, true), None);
+        let matte_bc7 = vec![raw(BlpTexels::Bc7, 1024, 11, true)];
+        assert_eq!(
+            passthrough_form(&matte_bc7, 1024, true),
+            Some(BlpTexels::Bc7)
+        );
+        // A pack tile mixing a vanilla DXT layer decodes: the forms and sizes cannot share one
+        // array.
+        let border = vec![
+            raw(BlpTexels::Bc7, 1024, 11, false),
+            raw(BlpTexels::Bc1, 256, 9, false),
+        ];
+        assert_eq!(
+            passthrough_form(&border, layer_tex_size(&border), true),
+            None
+        );
         // Raw1/Raw3 tilesets have no block form at all.
         let raw1 = vec![RawLayer {
             chain: synthetic_chain(256, 9),
             matte: false,
+            from_pack: false,
         }];
-        assert_eq!(passthrough_form(&raw1, true), None);
+        assert_eq!(passthrough_form(&raw1, 256, true), None);
         // The fallback-only tile.
-        assert_eq!(passthrough_form(&[], true), None);
+        assert_eq!(passthrough_form(&[], 256, true), None);
     }
 
     #[test]
     fn a_packed_block_array_is_exactly_the_size_its_format_implies() {
-        for form in [BlpTexels::Bc1, BlpTexels::Bc2, BlpTexels::Bc3] {
-            let layers = vec![raw(form, 256, 9, false), raw(form, 256, 9, false)];
+        for form in [
+            BlpTexels::Bc1,
+            BlpTexels::Bc2,
+            BlpTexels::Bc3,
+            BlpTexels::Bc7,
+        ] {
+            // A BC7 tile is the pack's, so it sizes at 1024; the DXT forms at the reference 256.
+            let size = if form == BlpTexels::Bc7 { 1024 } else { 256 };
+            let mips = layer_mip_count(size);
+            let layers = vec![raw(form, size, mips, false), raw(form, size, mips, false)];
+            assert_eq!(layer_tex_size(&layers), size, "{form:?}");
             // A level of the wrong size must not reach the packer.
-            let mut short = raw(form, 256, 9, false);
+            let mut short = raw(form, size, mips, false);
             short.chain.mips[3].truncate(4);
-            assert_eq!(passthrough_form(&[short], true), None, "{form:?}");
+            assert_eq!(passthrough_form(&[short], size, true), None, "{form:?}");
             let packed = pack([107, 133, 82, 0], layers, true);
             assert_eq!(packed.format, block_color_format(form));
-            assert_eq!(packed.mip_count, LAYER_MIP_COUNT);
-            let per_layer: usize = (0..LAYER_MIP_COUNT)
-                .map(|i| form_level_bytes(form, i))
-                .sum();
+            assert_eq!(packed.mip_count, mips);
+            assert_eq!(packed.size, size);
+            let per_layer: usize = (0..mips).map(|i| form_level_bytes(form, i, size)).sum();
             // 3 layers: the synthesised fallback at index 0, then the two real ones.
             assert_eq!(packed.data.len(), 3 * per_layer, "{form:?}");
-            // DXT1 is 0.5 bytes a texel, DXT3 and DXT5 are 1, decoded is 4; the sub-4x4 tail
-            // levels take a whole block, the 0.01 the ratio falls short.
-            let decoded = 3 * mip_chain_byte_size(LAYER_TEX_SIZE, LAYER_MIP_COUNT);
+            // DXT1 is 0.5 bytes a texel, the 16-byte-block forms are 1, decoded is 4; the
+            // sub-4x4 tail levels take a whole block, the 0.01 the ratio falls short.
+            let decoded = 3 * mip_chain_byte_size(size, mips);
             let ratio = decoded as f64 / packed.data.len() as f64;
             let want = if form == BlpTexels::Bc1 { 8.0 } else { 4.0 };
             assert!(
@@ -533,10 +639,15 @@ mod tests {
     #[test]
     fn the_synthesised_fallback_block_decodes_to_its_colour() {
         let rgba = [107u8, 133, 82, 0];
-        for form in [BlpTexels::Bc1, BlpTexels::Bc2, BlpTexels::Bc3] {
-            let chain = solid_block_chain(form, rgba);
+        for form in [
+            BlpTexels::Bc1,
+            BlpTexels::Bc2,
+            BlpTexels::Bc3,
+            BlpTexels::Bc7,
+        ] {
+            let chain = solid_block_chain(form, rgba, LAYER_TEX_SIZE);
             let per_layer: usize = (0..LAYER_MIP_COUNT)
-                .map(|i| form_level_bytes(form, i))
+                .map(|i| form_level_bytes(form, i, LAYER_TEX_SIZE))
                 .sum();
             assert_eq!(chain.len(), per_layer, "{form:?}");
             let top = BlpMipChain {
@@ -572,10 +683,12 @@ mod tests {
             RawLayer {
                 chain: synthetic_chain(256, 9),
                 matte: true,
+                from_pack: false,
             },
             RawLayer {
                 chain: synthetic_chain(256, 9),
                 matte: false,
+                from_pack: false,
             },
         ];
         let packed = pack([107, 133, 82, 0], layers, true);
@@ -605,7 +718,7 @@ mod tests {
                 *px = [10, 20, 250, 255];
             }
         }
-        let packed = pack_normal_layers(vec![None, Some(real)]);
+        let packed = pack_normals(vec![None, Some(real)], LAYER_TEX_SIZE, false);
         assert_eq!(packed.format, color_format());
         assert_eq!(packed.mip_count, LAYER_MIP_COUNT);
         let per_layer = mip_chain_byte_size(LAYER_TEX_SIZE, LAYER_MIP_COUNT);
@@ -632,6 +745,53 @@ mod tests {
                 .all(|px| *px == [10, 20, 250, 255]),
             "a pack map's texels go in verbatim, opaque"
         );
+    }
+
+    /// Baked BC7 normal maps pass through as blocks, the missing layer synthesised in kind at
+    /// alpha 0; a PNG map in the mix, or no device support, decodes the whole array.
+    #[test]
+    fn bc7_normal_maps_pass_through_with_a_synthesised_neutral() {
+        let size = 1024u32;
+        let mips = layer_mip_count(size);
+        let bc7 = || block_chain(BlpTexels::Bc7, size, mips);
+        let packed = pack_normals(vec![Some(bc7()), None], size, true);
+        assert_eq!(packed.format, TextureFormat::Bc7RgbaUnorm);
+        assert_eq!(packed.mip_count, mips);
+        let per_layer: usize = (0..mips)
+            .map(|i| form_level_bytes(BlpTexels::Bc7, i, size))
+            .sum();
+        assert_eq!(packed.data.len(), 3 * per_layer);
+        // The neutral fill decodes to the tangent-flat normal at alpha 0, the shader's "no map".
+        let top = BlpMipChain {
+            texels: BlpTexels::Bc7,
+            width: size,
+            height: size,
+            mips: vec![packed.data
+                [2 * per_layer..2 * per_layer + BlpTexels::Bc7.level_bytes(size, size)]
+                .to_vec()],
+        }
+        .into_rgba8()
+        .mips
+        .remove(0);
+        for px in top.as_chunks::<4>().0 {
+            for (got, want) in px.iter().zip(&NORMAL_NEUTRAL) {
+                assert!(
+                    got.abs_diff(*want) <= 1,
+                    "{got} is not {want} in BC7 mode 5"
+                );
+            }
+        }
+        // No device support, or a PNG map in the mix: the decoded path.
+        assert_eq!(
+            pack_normals(vec![Some(bc7())], size, false).format,
+            color_format()
+        );
+        let mixed = pack_normals(
+            vec![Some(bc7()), Some(synthetic_chain(size, mips))],
+            size,
+            true,
+        );
+        assert_eq!(mixed.format, color_format());
     }
 
     #[test]

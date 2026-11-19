@@ -19,8 +19,8 @@ use bevy::reflect::TypePath;
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
-    alpha_array_image, layer_array_image, layer_tex_size, pack_layers, pack_normal_layers,
-    shadow_array_image, RawLayer,
+    alpha_array_image, layer_array_image, pack_layers, pack_normal_layers, shadow_array_image,
+    RawLayer,
 };
 
 /// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
@@ -229,20 +229,26 @@ impl AssetLoader for AdtLoader {
         }
 
         let layer_count = layers.len() as u32 + 1;
+        let pack_count = layers.iter().filter(|l| l.from_pack).count();
+        // A tile mixing pack and vanilla layers cannot share one block form, so it decodes at
+        // today's cost; only zone borders do.
+        let mixed = pack_count > 0 && pack_count < layers.len();
         let packed = pack_layers([107, 133, 82, 0], layers);
         // Per tile, so a log shows which tiles fell back to the decoded format.
         debug!(
-            "adt {}: layer array {layer_count} x {:?}, {} KiB",
+            "adt {}: layer array {layer_count} x {:?} at {}, {} KiB{}",
             ctx.path(),
             packed.format,
-            packed.data.len() >> 10
+            packed.size,
+            packed.data.len() >> 10,
+            if mixed { " (mixed pack+vanilla)" } else { "" }
         );
-        let layer_array = layer_array_image(layer_tex_size(), layer_count, packed);
+        let size = packed.size;
+        let layer_array = layer_array_image(layer_count, packed);
         let alpha_array = alpha_array_image(ALPHA_MAP_SIZE, alpha_count, alpha_buf);
         let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
         let normal_array = normal_chains.map(|chains| {
-            let image =
-                layer_array_image(layer_tex_size(), layer_count, pack_normal_layers(chains));
+            let image = layer_array_image(layer_count, pack_normal_layers(chains, size));
             ctx.add_labeled_asset("normal_array".to_string(), image)
         });
 
@@ -269,11 +275,12 @@ impl AssetLoader for AdtLoader {
 async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<(RawLayer, String)> {
     if let Some(spec) = key.strip_suffix(".blp").map(|stem| format!("{stem}_s.blp")) {
         if let Ok(bytes) = ctx.read_asset_bytes(mpq_url(&spec)).await {
-            if let Some(chain) = layer_chain(&bytes) {
+            if let Some((chain, from_pack)) = layer_chain(&bytes) {
                 return Some((
                     RawLayer {
                         chain,
                         matte: false,
+                        from_pack,
                     },
                     spec,
                 ));
@@ -281,15 +288,27 @@ async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<(RawLayer, S
         }
     }
     let bytes = ctx.read_asset_bytes(mpq_url(key)).await.ok()?;
-    let chain = layer_chain(&bytes)?;
-    Some((RawLayer { chain, matte: true }, key.to_string()))
+    let (chain, from_pack) = layer_chain(&bytes)?;
+    Some((
+        RawLayer {
+            chain,
+            matte: true,
+            from_pack,
+        },
+        key.to_string(),
+    ))
 }
 
-/// A layer file's chain: the texture pack serves a PNG under the `.blp` path
-/// ([`crate::texture_pack`]), and the pack also lifts the array's edge ([`layer_tex_size`]) so
-/// the packer does not minify the upscale straight back; anything else decodes as the BLP it is.
-fn layer_chain(bytes: &[u8]) -> Option<benilla_formats::BlpMipChain> {
-    crate::texture_pack::png_chain(bytes).or_else(|| blp_bytes_to_native_chain(bytes).ok())
+/// A layer file's chain and whether the texture pack served it: the pack answers under the
+/// `.blp` path with its own encodings ([`crate::texture_pack`]), which no archive holds, so the
+/// byte sniff is the origin — and the origin lifts the tile's array edge
+/// ([`crate::terrain::layer_tex_size`]) so the packer does not minify the upscale straight back.
+/// Anything else decodes as the BLP it is.
+fn layer_chain(bytes: &[u8]) -> Option<(benilla_formats::BlpMipChain, bool)> {
+    if let Some(chain) = crate::texture_pack::pack_file_chain(bytes) {
+        return Some((chain, true));
+    }
+    Some((blp_bytes_to_native_chain(bytes).ok()?, false))
 }
 
 /// An internal path as an `mpq://` URL.

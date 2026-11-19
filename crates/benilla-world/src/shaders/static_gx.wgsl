@@ -557,11 +557,14 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
         i32((nrec >> 16u) & 0x7fffu),
         view.mip_bias,
     );
+    // z rebuilds from xy: the maps are unit length, and the pack's BC7 quantisation shortens the
+    // sampled vector.
+    let nm_xy = nm.rg * 2.0 - vec2<f32>(1.0);
     let mapped_n = enh_map_normal(
         smooth_n,
         vs_in.world_position.xyz,
         uv_mixed,
-        nm.rgb * 2.0 - vec3<f32>(1.0),
+        vec3<f32>(nm_xy, sqrt(saturate(1.0 - dot(nm_xy, nm_xy)))),
     );
     if ((nrec & 0x80000000u) != 0u) {
         px_n = mapped_n;

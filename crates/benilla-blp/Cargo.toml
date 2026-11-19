@@ -12,3 +12,5 @@ workspace = true
 benilla-bytes = { path = "../benilla-bytes" }
 # S3TC/DXT block decompression, a deterministic fixed-point decode.
 texpresso = "2"
+# BC7 block decompression (pure Rust), for the fork's KTX2 texture pack; texpresso stops at BC3.
+bcdec_rs = "0.2.1"

@@ -76,6 +76,8 @@ pub fn for_upload(chain: BlpMipChain) -> UploadChain {
             BlpTexels::Bc1 => TextureFormat::Bc1RgbaUnorm,
             BlpTexels::Bc2 => TextureFormat::Bc2RgbaUnorm,
             BlpTexels::Bc3 => TextureFormat::Bc3RgbaUnorm,
+            // The fork's KTX2 pack; wgpu's BC feature spans BC1-BC7, so one gate serves.
+            BlpTexels::Bc7 => TextureFormat::Bc7RgbaUnorm,
             // `uploadable_as_blocks` already excluded this arm.
             BlpTexels::Rgba8Unorm => TextureFormat::Rgba8Unorm,
         };
@@ -118,6 +120,7 @@ mod tests {
             BlpTexels::Bc1,
             BlpTexels::Bc2,
             BlpTexels::Bc3,
+            BlpTexels::Bc7,
         ] {
             for (w, h) in [(16u32, 16u32), (8, 32), (258, 256), (6, 6)] {
                 let up = for_upload(chain(texels, w, h));
@@ -126,6 +129,7 @@ mod tests {
                     TextureFormat::Bc1RgbaUnorm => BlpTexels::Bc1,
                     TextureFormat::Bc2RgbaUnorm => BlpTexels::Bc2,
                     TextureFormat::Bc3RgbaUnorm => BlpTexels::Bc3,
+                    TextureFormat::Bc7RgbaUnorm => BlpTexels::Bc7,
                     other => panic!("unexpected albedo format {other:?}"),
                 };
                 assert_eq!(up.chain.texels, expected, "{texels:?} at {w}x{h}");

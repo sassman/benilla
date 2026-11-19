@@ -59,11 +59,12 @@ impl AssetLoader for BlpImageLoader {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
-        // A texture-pack PNG arrives under the `.blp` path it overrides ([`crate::texture_pack`]);
-        // its signature collides with neither BLP2 nor TGA, so the sniff reroutes nothing else.
-        if crate::texture_pack::is_png(&bytes) {
-            let chain = crate::texture_pack::png_chain(&bytes)
-                .ok_or_else(|| std::io::Error::other("texture-pack PNG will not decode"))?;
+        // A texture-pack PNG or KTX2 arrives under the `.blp` path it overrides
+        // ([`crate::texture_pack`]); neither signature collides with BLP2 or TGA, so the sniff
+        // reroutes nothing else.
+        if crate::texture_pack::is_png(&bytes) || crate::texture_pack::is_ktx2(&bytes) {
+            let chain = crate::texture_pack::pack_file_chain(&bytes)
+                .ok_or_else(|| std::io::Error::other("texture-pack file will not decode"))?;
             return Ok(pixel_chain_image(
                 chain,
                 settings.variant,
@@ -139,6 +140,9 @@ fn pixel_chain_image(chain: BlpMipChain, variant: BlpVariant, wrap: (bool, bool)
     match variant {
         BlpVariant::WorldArt => world_art_image(for_upload(chain), wrap),
         other => {
+            // The pack is scoped to world art, so a BC7 chain here is the safety net: these
+            // lanes index texels and must see pixels, not blocks.
+            let chain = chain.into_rgba8();
             let rgba = chain.mips[0].clone();
             match other {
                 BlpVariant::Sprite => sprite_image(w, h, rgba),

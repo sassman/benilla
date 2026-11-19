@@ -107,6 +107,9 @@ pub enum BlpTexels {
     Bc2,
     /// DXT5 blocks (16 bytes per 4x4), `alpha_type` 7. Interpolated alpha.
     Bc3,
+    /// BC7 blocks (16 bytes per 4x4). No 1.12 BLP holds these; they come from the fork's
+    /// KTX2-encoded texture pack and ride the same chain type.
+    Bc7,
 }
 
 impl BlpTexels {
@@ -119,7 +122,7 @@ impl BlpTexels {
     pub fn level_bytes(self, width: u32, height: u32) -> usize {
         match self {
             Self::Rgba8Unorm => (width as usize) * (height as usize) * 4,
-            Self::Bc1 | Self::Bc2 | Self::Bc3 => {
+            Self::Bc1 | Self::Bc2 | Self::Bc3 | Self::Bc7 => {
                 let blocks = width.div_ceil(4) as usize * height.div_ceil(4) as usize;
                 blocks * if self == Self::Bc1 { 8 } else { 16 }
             }
@@ -128,7 +131,8 @@ impl BlpTexels {
 
     fn codec(self) -> Option<texpresso::Format> {
         match self {
-            Self::Rgba8Unorm => None,
+            // BC7 decodes through `bcdec_rs` in `decode_level`; texpresso stops at BC3.
+            Self::Rgba8Unorm | Self::Bc7 => None,
             Self::Bc1 => Some(texpresso::Format::Bc1),
             Self::Bc2 => Some(texpresso::Format::Bc2),
             Self::Bc3 => Some(texpresso::Format::Bc3),
@@ -355,6 +359,9 @@ pub fn decode_native(bytes: &[u8]) -> Result<NativeBlp> {
 /// Decode one block-compressed level to RGBA8, for a device without BC support;
 /// [`BlpTexels::Rgba8Unorm`] returns `bytes` unchanged.
 pub fn decode_level(texels: BlpTexels, width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
+    if texels == BlpTexels::Bc7 {
+        return decode_bc7(bytes, width, height);
+    }
     let Some(fmt) = texels.codec() else {
         return bytes.to_vec();
     };
@@ -365,6 +372,31 @@ pub fn decode_level(texels: BlpTexels, width: u32, height: u32, bytes: &[u8]) ->
     let blocks = pad_to(bytes, fmt.compressed_size(width as usize, height as usize));
     let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
     fmt.decompress(&blocks, width as usize, height as usize, &mut out);
+    out
+}
+
+/// BC7 blocks to RGBA8 via `bcdec_rs`. Each block decodes into a 4x4 scratch and the visible
+/// texels are copied out, because a sub-block tail level (2x2, 1x1) owns fewer rows than the
+/// decoder writes.
+fn decode_bc7(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let (w, h) = (width as usize, height as usize);
+    let blocks = pad_to(bytes, BlpTexels::Bc7.level_bytes(width, height));
+    let mut out = vec![0u8; w * h * 4];
+    let mut scratch = [0u8; 4 * 4 * 4];
+    let bw = width.div_ceil(4) as usize;
+    for (bi, block) in blocks.as_chunks::<16>().0.iter().enumerate() {
+        let (bx, by) = (bi % bw, bi / bw);
+        bcdec_rs::bc7(block, &mut scratch, 4 * 4);
+        for row in 0..(h - by * 4).min(4) {
+            let (x, y) = (bx * 4, by * 4 + row);
+            let n = (w - x).min(4) * 4;
+            let at = (y * w + x) * 4;
+            out[at..at + n].copy_from_slice(&scratch[row * 16..row * 16 + n]);
+        }
+    }
     out
 }
 
@@ -738,6 +770,21 @@ mod tests {
             l1.bytes[16..].iter().all(|&x| x == 0),
             "past EOF there is only the pad"
         );
+    }
+
+    /// BC7 levels decode through `bcdec_rs`, including the sub-block mip tail; the all-zero
+    /// block is BPTC's defined invalid encoding and reads transparent black.
+    #[test]
+    fn bc7_levels_decode_at_any_level_shape() {
+        for (w, h) in [(8u32, 8u32), (4, 4), (2, 2), (1, 1), (2, 8)] {
+            let bytes = vec![0u8; BlpTexels::Bc7.level_bytes(w, h)];
+            let out = decode_level(BlpTexels::Bc7, w, h, &bytes);
+            assert_eq!(out.len(), (w * h * 4) as usize, "{w}x{h}");
+            assert!(out.iter().all(|&b| b == 0), "{w}x{h}");
+        }
+        assert!(decode_level(BlpTexels::Bc7, 0, 4, &[]).is_empty());
+        assert_eq!(BlpTexels::Bc7.level_bytes(8, 8), 4 * 16);
+        assert!(BlpTexels::Bc7.is_block_compressed());
     }
 
     #[test]

@@ -297,11 +297,14 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     nm = mix(nm, n1, a.r);
     nm = mix(nm, n2, a.g);
     nm = mix(nm, n3, a.b);
+    // z rebuilds from xy: the maps are unit length, and both the four-way blend above and the
+    // pack's BC7 quantisation shorten the sampled vector.
+    let nm_xy = nm.rg * 2.0 - vec2<f32>(1.0);
     let mapped_n = enh_map_normal(
         smooth_n,
         in.world_position.xyz,
         tiled,
-        nm.rgb * 2.0 - vec3<f32>(1.0),
+        vec3<f32>(nm_xy, sqrt(saturate(1.0 - dot(nm_xy, nm_xy)))),
     );
     px_n = normalize(mix(px_n, mapped_n, nm.a));
 #endif

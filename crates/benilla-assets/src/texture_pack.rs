@@ -1,10 +1,13 @@
 //! The fork's texture-pack override (`docs/ENHANCED_ASSETS.md`, "The override"): with
-//! `WOW_ENH_TEXTURE_PACK=<dir>` set, a texture present under `<dir>` as a PNG at its archive path
-//! loads in place of the install's BLP. Every lookup here starts at
+//! `WOW_ENH_TEXTURE_PACK=<dir>` set, a texture present under `<dir>` at its archive path loads in
+//! place of the install's BLP — a BC7 KTX2 where the bake encoded one, else the PNG, so a
+//! half-converted pack still serves whole. Every lookup here starts at
 //! [`benilla_enhanced::texture_pack`], so an unset switch touches no filesystem and changes no
 //! read.
 
 use benilla_formats::{full_mip_count, BlpMipChain, BlpTexels};
+use bevy::image::CompressedImageFormats;
+use bevy::render::render_resource::TextureFormat;
 
 /// The pack-relative PNG path a texture request maps to, or `None` for a request that is not a
 /// texture (a model, a tile, an outright `.tga` mip file). The request may carry the sampler
@@ -31,7 +34,7 @@ fn pack_relative(name: &str) -> Option<String> {
 pub(crate) fn pack_bytes(name: &str) -> Option<Vec<u8>> {
     let dir = benilla_enhanced::texture_pack()?;
     let rel = pack_relative(name)?;
-    let bytes = std::fs::read(dir.join(&rel)).ok()?;
+    let (rel, bytes) = read_encoded_first(dir, &rel)?;
     // Every overridden read funnels through here, so one line proves a run used the pack without
     // a pixel diff; per-file hits stay at debug.
     static ANNOUNCED: std::sync::Once = std::sync::Once::new();
@@ -40,9 +43,19 @@ pub(crate) fn pack_bytes(name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// [`pack_bytes`] decoded to a mip chain ([`png_chain`]), for the synchronous chain reads.
+/// The pack file for the `.png`-keyed path `rel`: the baked `.ktx2` first, then the PNG, with the
+/// path that answered, so the serve log names the real file.
+fn read_encoded_first(dir: &std::path::Path, rel: &str) -> Option<(String, Vec<u8>)> {
+    let ktx2 = format!("{}.ktx2", rel.strip_suffix(".png")?);
+    if let Ok(bytes) = std::fs::read(dir.join(&ktx2)) {
+        return Some((ktx2, bytes));
+    }
+    Some((rel.to_string(), std::fs::read(dir.join(rel)).ok()?))
+}
+
+/// [`pack_bytes`] decoded to a mip chain ([`pack_file_chain`]), for the synchronous chain reads.
 pub(crate) fn pack_chain(name: &str) -> Option<BlpMipChain> {
-    png_chain(&pack_bytes(name)?)
+    pack_file_chain(&pack_bytes(name)?)
 }
 
 /// The pack-relative stem of the generated normal map beside `name`'s diffuse:
@@ -58,7 +71,7 @@ fn normal_stem(name: &str) -> Option<String> {
 pub(crate) fn pack_normal_chain(name: &str) -> Option<BlpMipChain> {
     let dir = benilla_enhanced::texture_pack()?;
     let stem = normal_stem(name)?;
-    png_chain(&std::fs::read(dir.join(format!("{stem}.png"))).ok()?)
+    pack_file_chain(&read_encoded_first(dir, &format!("{stem}.png"))?.1)
 }
 
 /// The `mpq://` URL under which the pack serves `name`'s generated normal map, or `None`: the
@@ -68,8 +81,7 @@ pub(crate) fn pack_normal_chain(name: &str) -> Option<BlpMipChain> {
 pub fn pack_normal_url(name: &str) -> Option<String> {
     let dir = benilla_enhanced::texture_pack()?;
     let stem = normal_stem(name)?;
-    dir.join(format!("{stem}.png"))
-        .is_file()
+    (dir.join(format!("{stem}.ktx2")).is_file() || dir.join(format!("{stem}.png")).is_file())
         .then(|| format!("mpq://{stem}.blp"))
 }
 
@@ -81,10 +93,68 @@ pub(crate) fn is_png(bytes: &[u8]) -> bool {
     bytes.starts_with(&PNG_MAGIC)
 }
 
+/// The KTX2 file identifier; like PNG's, it collides with neither BLP2 nor TGA.
+const KTX2_MAGIC: [u8; 12] = [
+    0xab, b'K', b'T', b'X', b' ', b'2', b'0', 0xbb, b'\r', b'\n', 0x1a, b'\n',
+];
+
+/// Whether `bytes` are a KTX2 file, by its identifier.
+pub(crate) fn is_ktx2(bytes: &[u8]) -> bool {
+    bytes.starts_with(&KTX2_MAGIC)
+}
+
+/// Either pack encoding as the mip chain the BLP routes carry: [`ktx2_chain`] or [`png_chain`];
+/// `None` for anything else, so archive BLP and TGA bytes pass by untouched.
+pub(crate) fn pack_file_chain(bytes: &[u8]) -> Option<BlpMipChain> {
+    ktx2_chain(bytes).or_else(|| png_chain(bytes))
+}
+
+/// A pack KTX2 as the mip chain the BLP routes carry: BC7 blocks with the file's own mip chain,
+/// zstd supercompression unrolled by Bevy's parser. `is_srgb` is forced off whatever the file
+/// tags: pack bytes are gamma-encoded and the engine never lets the GPU linearize albedo on
+/// sample, same as every BLP upload. `None` for bytes that are not a KTX2, hold anything but
+/// BC7, or will not parse.
+pub(crate) fn ktx2_chain(bytes: &[u8]) -> Option<BlpMipChain> {
+    if !is_ktx2(bytes) {
+        return None;
+    }
+    let image = bevy::image::ktx2_buffer_to_image(bytes, CompressedImageFormats::BC, false)
+        .inspect_err(|e| bevy::log::warn!("texture pack: KTX2 will not parse: {e}"))
+        .ok()?;
+    if image.texture_descriptor.format != TextureFormat::Bc7RgbaUnorm {
+        bevy::log::warn!(
+            "texture pack: KTX2 is {:?}, not BC7 — ignoring",
+            image.texture_descriptor.format
+        );
+        return None;
+    }
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let data = image.data?;
+    // The data is the levels back to back, largest first; each level is whole 4x4 blocks.
+    let mut mips = Vec::with_capacity(image.texture_descriptor.mip_level_count as usize);
+    let mut at = 0usize;
+    for level in 0..image.texture_descriptor.mip_level_count {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        let n = BlpTexels::Bc7.level_bytes(w, h);
+        mips.push(data.get(at..at + n)?.to_vec());
+        at += n;
+    }
+    Some(BlpMipChain {
+        width,
+        height,
+        texels: BlpTexels::Bc7,
+        mips,
+    })
+}
+
 /// A pack PNG as the mip chain the BLP routes carry: RGBA8 pixels and a full chain of generated
 /// levels, each halved from the one above. A PNG stores no mips, and a world texture sampled
-/// without them would shimmer; triangle-filtered halving in gamma bytes stands in until the pack
-/// encodes KTX2 with its own chain. `None` for bytes that are not a PNG, or will not decode.
+/// without them would shimmer; triangle-filtered halving in gamma bytes stands in — the baked
+/// KTX2 carries its own chain, filtered the same way, and outranks the PNG. `None` for bytes
+/// that are not a PNG, or will not decode.
 pub(crate) fn png_chain(bytes: &[u8]) -> Option<BlpMipChain> {
     if !is_png(bytes) {
         return None;
@@ -215,5 +285,62 @@ mod tests {
             assert!(!is_png(bytes), "{what}");
             assert!(png_chain(bytes).is_none(), "{what}");
         }
+    }
+
+    /// The baked `.ktx2` outranks the `.png` beside it, and a pack without one still serves the
+    /// PNG, so a half-converted pack works whole.
+    #[test]
+    fn the_baked_ktx2_outranks_the_png_beside_it() {
+        let dir = std::env::temp_dir().join(format!("benilla-pack-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tex.png"), b"png bytes").unwrap();
+        assert_eq!(
+            read_encoded_first(&dir, "tex.png").unwrap(),
+            ("tex.png".to_string(), b"png bytes".to_vec())
+        );
+        std::fs::write(dir.join("tex.ktx2"), b"ktx2 bytes").unwrap();
+        assert_eq!(
+            read_encoded_first(&dir, "tex.png").unwrap(),
+            ("tex.ktx2".to_string(), b"ktx2 bytes".to_vec())
+        );
+        assert!(read_encoded_first(&dir, "missing.png").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A synthetic solid-colour 8x4, baked by the pack's own encoder (`bake.sh`'s ctt flags):
+    /// BC7 KTX2, full mip chain, zstd supercompression.
+    const SOLID_KTX2: &[u8] = include_bytes!("testdata/solid_8x4_bc7.ktx2");
+
+    /// A pack KTX2 decodes to a full BC7 chain, Unorm whatever the file tags, and its blocks
+    /// decode back to the baked colour; nothing else sniffs as one.
+    #[test]
+    fn a_ktx2_decodes_to_a_full_bc7_chain_and_nothing_else_sniffs() {
+        assert!(is_ktx2(SOLID_KTX2));
+        let chain = ktx2_chain(SOLID_KTX2).expect("the baked KTX2 decodes");
+        assert_eq!((chain.width, chain.height), (8, 4));
+        assert_eq!(chain.texels, BlpTexels::Bc7);
+        assert_eq!(chain.mips.len(), full_mip_count(8, 4));
+        assert_eq!(chain.mips[0].len(), BlpTexels::Bc7.level_bytes(8, 4));
+        let rgba = chain.clone().into_rgba8();
+        for (level, mip) in rgba.mips.iter().enumerate() {
+            for px in mip.as_chunks::<4>().0 {
+                for (got, want) in px.iter().zip(&[10u8, 20, 30, 255]) {
+                    assert!(
+                        got.abs_diff(*want) <= 8,
+                        "level {level}: {got} is not {want} within a BC7 endpoint step"
+                    );
+                }
+            }
+        }
+        assert!(pack_file_chain(SOLID_KTX2).is_some());
+        for (bytes, what) in [
+            (&b"BLP2xxxx"[..], "BLP"),
+            (&[0u8; 18][..], "TGA"),
+            (&PNG_MAGIC[..], "PNG"),
+        ] {
+            assert!(!is_ktx2(bytes), "{what}");
+            assert!(ktx2_chain(bytes).is_none(), "{what}");
+        }
+        assert!(!is_png(SOLID_KTX2));
     }
 }
