@@ -319,6 +319,18 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 720,
         ui: None,
     },
+    // ---- Durotar ground at Razor Hill ----
+    // A downhill look across open Durotar dirt: tileset terrain fills most of the frame, the
+    // surface the fork's texture pack reworks first (`docs/ENHANCED_ASSETS.md`), so the
+    // byte-exact flow can shoot the pack on against the pack off.
+    Scenario {
+        name: "durotar-noon",
+        map: Some(MAP_KALIMDOR),
+        eye: DUROTAR_EYE,
+        look: DUROTAR_LOOK,
+        minute: 720,
+        ui: None,
+    },
     // ---- Out of the baseline sweep ----
     // `chest-shade-{front,rear}` are not reproducible (two runs of one build: MAE 2.721 / 2.649,
     // ~7.8 % of pixels).
@@ -989,6 +1001,12 @@ pub(super) const TRAM_LOOK: [f32; 3] = [-2.44, -1400.0, -118.0];
 /// rim hides the dome from a level look; the ridge sits low in the frame as the control.
 pub(super) const SCAR_EYE: [f32; 3] = [-11892.7, -2647.1, 20.0];
 pub(super) const SCAR_LOOK: [f32; 3] = [-11792.7, -2647.1, 66.6];
+
+/// Durotar dirt at Razor Hill: the eye lifted over the village entrance (`game_tele RazorHill`
+/// (364.6, -4710.1, 14.7)), looking down the open ground north-east along the Orgrimmar road,
+/// away from the huts, so the Durotar tilesets carry the frame.
+pub(super) const DUROTAR_EYE: [f32; 3] = [364.6, -4710.1, 50.0];
+pub(super) const DUROTAR_LOOK: [f32; 3] = [400.0, -4675.0, 14.0];
 
 /// Find a scenario by name across both tables, as `WOW_CAPTURE=` resolution does; every `ui-*`
 /// fixture lives in [`ON_DEMAND`].

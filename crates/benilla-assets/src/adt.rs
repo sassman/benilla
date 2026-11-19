@@ -19,7 +19,7 @@ use bevy::reflect::TypePath;
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
-    alpha_array_image, layer_array_image, pack_layers, shadow_array_image, RawLayer, LAYER_TEX_SIZE,
+    alpha_array_image, layer_array_image, layer_tex_size, pack_layers, shadow_array_image, RawLayer,
 };
 
 /// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
@@ -224,7 +224,7 @@ impl AssetLoader for AdtLoader {
             packed.format,
             packed.data.len() >> 10
         );
-        let layer_array = layer_array_image(LAYER_TEX_SIZE, layer_count, packed);
+        let layer_array = layer_array_image(layer_tex_size(), layer_count, packed);
         let alpha_array = alpha_array_image(ALPHA_MAP_SIZE, alpha_count, alpha_buf);
         let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
 
@@ -263,8 +263,8 @@ async fn read_layer(ctx: &mut LoadContext<'_>, key: &str) -> Option<RawLayer> {
 }
 
 /// A layer file's chain: the texture pack serves a PNG under the `.blp` path
-/// ([`crate::texture_pack`]), whose decoded chain the packer minifies back to the array's fixed
-/// size; anything else decodes as the BLP it is.
+/// ([`crate::texture_pack`]), and the pack also lifts the array's edge ([`layer_tex_size`]) so
+/// the packer does not minify the upscale straight back; anything else decodes as the BLP it is.
 fn layer_chain(bytes: &[u8]) -> Option<benilla_formats::BlpMipChain> {
     crate::texture_pack::png_chain(bytes).or_else(|| blp_bytes_to_native_chain(bytes).ok())
 }

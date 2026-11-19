@@ -30,7 +30,14 @@ fn pack_relative(name: &str) -> Option<String> {
 /// no such PNG in the pack.
 pub(crate) fn pack_bytes(name: &str) -> Option<Vec<u8>> {
     let dir = benilla_enhanced::texture_pack()?;
-    std::fs::read(dir.join(pack_relative(name)?)).ok()
+    let rel = pack_relative(name)?;
+    let bytes = std::fs::read(dir.join(&rel)).ok()?;
+    // Every overridden read funnels through here, so one line proves a run used the pack without
+    // a pixel diff; per-file hits stay at debug.
+    static ANNOUNCED: std::sync::Once = std::sync::Once::new();
+    ANNOUNCED.call_once(|| bevy::log::info!("texture pack: serving from {}", dir.display()));
+    bevy::log::debug!("texture pack: {rel}");
+    Some(bytes)
 }
 
 /// [`pack_bytes`] decoded to a mip chain ([`png_chain`]), for the synchronous chain reads.
