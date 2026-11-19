@@ -32,6 +32,8 @@
 // Fork enhancement: the sun's visibility at the pixel being lit, 1.0 in the vertex stage and with
 // the switch off, so the laws below read it without a change of signature.
 var<private> enh_sun_vis: f32 = 1.0;
+// How far the shadow map replaces the reference's baked shade, 0 at night (`enhanced_sun`).
+var<private> enh_map_law: f32 = 0.0;
 
 // bevy_pbr 0.18.1's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -497,9 +499,14 @@ fn vertex_light(
 #else
     // Fork enhancement: the shadow map is the shade, for an entity and a doodad alike, in place
     // of the MCSH bit under either; a doodad's lit intensity stays 1.0.
+    // At night the map fades out and the baked shade comes back.
+    let baked_t = max(mat_shade, inst_shade);
+    let mid_band = m.sun_scale.x >= 0.5 && m.sun_scale.x < 0.85;
+    let baked_i = select(mix(2.5, 0.5, baked_t), 1.0, mid_band);
     let shade_t = select(1.0 - enh_sun_vis, 0.0, interior_prop);
     let doodad = m.sun_scale.x < 0.85;
-    let intensity = mix(select(2.5, 1.0, doodad), 0.5, shade_t);
+    let map_i = mix(select(2.5, 1.0, doodad), 0.5, shade_t);
+    let intensity = mix(baked_i, map_i, enh_map_law);
 #endif
     // One `intensity` multiply covers every sun band (never I²); the c10 `.w` ambient does not
     // scale. `pack_model_core_rows` packs the same closed form.
@@ -693,6 +700,11 @@ fn enh_pixel_primary(vs: WowVsOut) -> vec3<f32> {
     if (m.model_flags.z < 0.5 && lights.n_directional_lights > 0u) {
         let shadow_p = vec4<f32>(vs.world_position.xyz, 1.0);
         enh_sun_vis = fetch_directional_shadow(0u, shadow_p, n, (view.view_from_world * shadow_p).z);
+        // The shadow sun's colour carries the tuning (`enhanced_sun::aim_sun`): red the shadow
+        // strength, blue the day share.
+        let tune = lights.directional_lights[0].color;
+        enh_map_law = tune.b;
+        enh_sun_vis = mix(1.0, enh_sun_vis, tune.r * tune.b);
     }
 #endif
     var lit = vec4<f32>(0.0);

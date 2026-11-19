@@ -35,6 +35,8 @@ fn spawn_sun(mut commands: Commands) {
         ShadowSun,
         DirectionalLight {
             shadows_enabled: true,
+            // So the colour reaches the shaders unscaled (`aim_sun`).
+            illuminance: 1.0,
             ..default()
         },
         CascadeShadowConfigBuilder {
@@ -48,15 +50,36 @@ fn spawn_sun(mut commands: Commands) {
     ));
 }
 
-/// The light travels along `WowLighting::sun_dir`, the direction the reference lights from.
-fn aim_sun(lighting: Res<WowLighting>, mut sun: Query<&mut Transform, With<ShadowSun>>) {
+/// The light travels along `WowLighting::sun_dir`, the direction the reference lights from. No
+/// shader reads its colour as light, so the colour carries the tuning to the world shaders: red
+/// the shadow strength on the ground and the models, green the strength on liquid with the day
+/// share folded in, blue the day share, which at 0 hands the baked shade back.
+fn aim_sun(
+    lighting: Res<WowLighting>,
+    mut sun: Query<(&mut Transform, &mut DirectionalLight), With<ShadowSun>>,
+) {
     let dir = lighting.sun_dir;
     if dir.length_squared() < 1e-6 {
         return;
     }
-    for mut xf in &mut sun {
+    // The sun flare's day envelope is the reference's own answer to "is the sun up".
+    let day = if benilla_enhanced::shadow_night() {
+        1.0
+    } else {
+        lighting.sun_flare_dn.clamp(0.0, 1.0)
+    };
+    let strength = benilla_enhanced::shadow_strength();
+    let color = Color::linear_rgb(
+        strength,
+        strength * benilla_enhanced::shadow_water() * day,
+        day,
+    );
+    for (mut xf, mut light) in &mut sun {
         let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
         *xf = Transform::default().looking_to(dir, up);
+        if light.color != color {
+            light.color = color;
+        }
     }
 }
 

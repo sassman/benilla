@@ -207,6 +207,9 @@ fn fragment(vs_in: LiquidVsOut) -> @location(0) vec4<f32>
             normalize(vs_in.world_normal),
             (view.view_from_world * shadow_p).z,
         );
+        // The shadow sun's green channel is liquid's shadow strength, day share included
+        // (`enhanced_sun::aim_sun`).
+        sun_vis = mix(1.0, sun_vis, lights.directional_lights[0].color.g);
     }
     in.secondary_vtx = vs_in.secondary_vtx * sun_vis;
 #endif

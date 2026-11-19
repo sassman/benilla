@@ -230,12 +230,19 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // Fork enhancement: both sums at the pixel, on the interpolated normal.
     let px_n = normalize(in.world_normal);
     var sun_vis = 1.0;
+    // How far the shadow map replaces the baked MCSH bit, 0 at night (`enhanced_sun`).
+    var map_law = 0.0;
 #ifdef WOW_ENH_SUN_SHADOW
     // The sun's shadow map: it takes the sun out of the diffuse sum here and stands in for the
     // baked MCSH bit below.
     if (lights.n_directional_lights > 0u) {
         let shadow_p = vec4<f32>(in.world_position.xyz, 1.0);
         sun_vis = fetch_directional_shadow(0u, shadow_p, px_n, (view.view_from_world * shadow_p).z);
+        // The shadow sun's colour carries the tuning (`enhanced_sun::aim_sun`): red the shadow
+        // strength, blue the day share.
+        let tune = lights.directional_lights[0].color;
+        map_law = tune.b;
+        sun_vis = mix(1.0, sun_vis, tune.r * tune.b);
     }
 #endif
     let primary = diffuse_sum(in.world_position.xyz, px_n, sun_vis);
@@ -254,7 +261,8 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let si = in.uv_b.y;
     let mcsh = textureSample(shadow_array, splat_samp, auv, max(i32(round(si)), 0)).r;
 #ifdef WOW_ENH_SUN_SHADOW
-    let shadow_lit = sun_vis;
+    let baked_lit = select(1.0, 1.0 - mcsh, si >= 0.0);
+    let shadow_lit = mix(baked_lit, sun_vis, map_law);
 #else
     let shadow_lit = select(1.0, 1.0 - mcsh, si >= 0.0);
 #endif
@@ -264,8 +272,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     //   specular = sheen · mask · shadow                 (none in shadow)
 #ifdef WOW_ENH_SUN_SHADOW
     // The flat −30% is the reference's stand-in for the sun it could not remove per pixel;
-    // `diffuse_sum` has removed it, so applying both would shade twice.
-    let diffuse_term = color * primary;
+    // `diffuse_sum` has removed it, so applying both would shade twice. It returns with the
+    // baked bit as the map fades out at night.
+    let diffuse_term = color * primary * mix(0.3 * baked_lit + 0.7, 1.0, map_law);
 #else
     let diffuse_term = color * primary * (0.3 * shadow_lit + 0.7);
 #endif

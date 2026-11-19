@@ -35,6 +35,37 @@ pub fn sun_shadows() -> bool {
     on(&ON, "WOW_ENH_SUN_SHADOW")
 }
 
+fn unit(cell: &'static OnceLock<f32>, var: &str) -> f32 {
+    *cell.get_or_init(|| {
+        std::env::var(var)
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map_or(1.0, |v| v.clamp(0.0, 1.0))
+    })
+}
+
+/// `WOW_ENH_SHADOW_STRENGTH=<0..1>`: how much of the sun a shadow takes away, 1 when unset. The
+/// reference's shadow laws remove the whole sun term, which reads dark under a dense canopy.
+pub fn shadow_strength() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    unit(&V, "WOW_ENH_SHADOW_STRENGTH")
+}
+
+/// `WOW_ENH_SHADOW_WATER=<0..1>`: the same on liquid, as a share of [`shadow_strength`], 1 when
+/// unset. Water has no shadow law in the reference to soften the step from lit to shaded.
+pub fn shadow_water() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    unit(&V, "WOW_ENH_SHADOW_WATER")
+}
+
+/// `WOW_ENH_SHADOW_NIGHT=1`: shadows stay at night. Unset, they fade out with the sun's own day
+/// envelope and the reference's baked shade returns, though the reference keeps lighting from its
+/// sun direction around the clock.
+pub fn shadow_night() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on(&ON, "WOW_ENH_SHADOW_NIGHT")
+}
+
 /// `WOW_ENH_SHADOW_DEBUG=1`: terrain draws the sun's visibility as grey, the instrument for what
 /// the shadow map holds.
 pub fn shadow_debug() -> bool {
