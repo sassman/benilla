@@ -95,6 +95,29 @@ pub fn grade() -> Option<Grade> {
     })
 }
 
+/// `WOW_ENH_AO=1`: screen-space ambient occlusion on the opaque world, which the reference lacks:
+/// creases, corners and the ground under objects darken. The value is its strength, 0 to 1, from
+/// `WOW_ENH_AO_STRENGTH` (0.7 when unset).
+pub fn ambient_occlusion() -> Option<f32> {
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        on(&ON, "WOW_ENH_AO").then(|| {
+            std::env::var("WOW_ENH_AO_STRENGTH")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(0.7, |v| v.clamp(0.0, 1.0))
+        })
+    })
+}
+
+/// `WOW_ENH_AO_DEBUG=1`: the occlusion factor replaces the opaque scene's colour, the instrument
+/// for what the pass gathered.
+pub fn ambient_occlusion_debug() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on(&ON, "WOW_ENH_AO_DEBUG")
+}
+
 /// `WOW_ENH_SHADOW_DEBUG=1`: terrain draws the sun's visibility as grey, the instrument for what
 /// the shadow map holds.
 pub fn shadow_debug() -> bool {
