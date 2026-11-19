@@ -342,10 +342,31 @@ struct GxVsOut {
 #endif
 }
 
+#ifdef WOW_ENH_BUMP
+// Fork enhancement (`benilla_enhanced::bump`): relief from the texel's own brightness, since the
+// 1.12 textures carry no normal map. The brightness is read as a height and the normal tilts
+// down its slope, by screen-space derivatives of the height and the position (Mikkelsen, "Bump
+// Mapping Unparametrized Surfaces on the GPU"), so no tangents are needed. `h` is that
+// brightness, 0 to 1; the strength arrives in thousandths, since a shader def carries no float.
+fn enh_bump(n: vec3<f32>, P: vec3<f32>, h: f32) -> vec3<f32> {
+    let dpx = dpdx(P);
+    let dpy = dpdy(P);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let det = dot(dpx, r1);
+    let slope = sign(det) * (dpdx(h) * r1 + dpdy(h) * r2);
+    // A brightness step of 1.0 stands for this many yards of height at strength 1.
+    let depth = 0.06 * f32(#{ENH_BUMP_STRENGTH}) / 1000.0;
+    let bumped = abs(det) * n - depth * slope;
+    let len2 = dot(bumped, bumped);
+    // A degenerate footprint (a pixel edge-on to its surface) keeps the smooth normal.
+    return select(n, bumped * inverseSqrt(max(len2, 1e-20)), len2 > 1e-20);
+}
+#endif
+
 #ifdef WOW_ENH_PIXEL_LIGHT
-// Fork enhancement: the vertex stage's light law at one pixel, on the interpolated normal.
-fn enh_pixel_primary(vs: GxVsOut) -> vec3<f32> {
-    let n = wow_normalize(vs.normal);
+// Fork enhancement: the vertex stage's light law at one pixel, on the normal `n`.
+fn enh_pixel_primary(vs: GxVsOut, n: vec3<f32>) -> vec3<f32> {
 #ifdef WOW_ENH_SUN_SHADOW
     // Outdoors only: an interior takes no sun.
     if ((vs.word & WORD_INTERIOR) == 0u) {
@@ -421,7 +442,9 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
 #ifdef WOW_ENH_PIXEL_LIGHT
     // Fork enhancement: `primary` is relit here; everything below reads it as the reference does.
     var in = vs_in;
-    in.primary = enh_pixel_primary(vs_in);
+#ifndef WOW_ENH_BUMP
+    in.primary = enh_pixel_primary(vs_in, wow_normalize(vs_in.normal));
+#endif
 #endif
     // The hard farclip wall: per-pixel planar eye-Z, the same plane as the entity path.
     let eye_z = -(view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
@@ -459,6 +482,17 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
             base = c_mixed;
         }
     }
+#ifdef WOW_ENH_BUMP
+    // Fork enhancement: the relight waits for the texel, whose brightness tilts the normal.
+    in.primary = enh_pixel_primary(
+        vs_in,
+        enh_bump(
+            wow_normalize(vs_in.normal),
+            vs_in.world_position.xyz,
+            dot(base.rgb, vec3<f32>(0.299, 0.587, 0.114)),
+        ),
+    );
+#endif
     var coverage = 1.0;
 #ifdef GX_CUTOUT
 #ifdef WOW_ENH_A2C

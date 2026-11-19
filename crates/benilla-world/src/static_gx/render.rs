@@ -321,6 +321,14 @@ fn prepare_static_gx(
                 if benilla_enhanced::pixel_light() {
                     defs.push(ShaderDefVal::from("WOW_ENH_PIXEL_LIGHT"));
                 }
+                // Fork enhancement: relief from the texel's brightness, its strength in thousandths.
+                if let Some(strength) = benilla_enhanced::bump() {
+                    defs.push(ShaderDefVal::from("WOW_ENH_BUMP"));
+                    defs.push(ShaderDefVal::UInt(
+                        "ENH_BUMP_STRENGTH".into(),
+                        (strength * 1000.0).round() as u32,
+                    ));
+                }
                 // Fork enhancement: the cutout's edge becomes multisample coverage.
                 let coverage = cutout && msaa.samples() > 1 && benilla_enhanced::cutout_coverage();
                 if coverage {

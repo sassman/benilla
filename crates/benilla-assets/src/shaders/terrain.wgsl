@@ -162,6 +162,28 @@ fn diffuse_sum(P: vec3<f32>, n: vec3<f32>, sun_vis: f32) -> vec3<f32> {
     );
 }
 
+#ifdef WOW_ENH_BUMP
+// Fork enhancement (`benilla_enhanced::bump`): relief from the texel's own brightness, since the
+// 1.12 textures carry no normal map. The brightness is read as a height and the normal tilts
+// down its slope, by screen-space derivatives of the height and the position (Mikkelsen, "Bump
+// Mapping Unparametrized Surfaces on the GPU"), so no tangents are needed. `h` is that
+// brightness, 0 to 1; the strength arrives in thousandths, since a shader def carries no float.
+fn enh_bump(n: vec3<f32>, P: vec3<f32>, h: f32) -> vec3<f32> {
+    let dpx = dpdx(P);
+    let dpy = dpdy(P);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let det = dot(dpx, r1);
+    let slope = sign(det) * (dpdx(h) * r1 + dpdy(h) * r2);
+    // A brightness step of 1.0 stands for this many yards of height at strength 1.
+    let depth = 0.06 * f32(#{ENH_BUMP_STRENGTH}) / 1000.0;
+    let bumped = abs(det) * n - depth * slope;
+    let len2 = dot(bumped, bumped);
+    // A degenerate footprint (a pixel edge-on to its surface) keeps the smooth normal.
+    return select(n, bumped * inverseSqrt(max(len2, 1e-20)), len2 > 1e-20);
+}
+#endif
+
 @vertex
 fn vertex(in: Vertex) -> TerrainVsOut {
     var out: TerrainVsOut;
@@ -228,7 +250,15 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
 
 #ifdef WOW_ENH_PIXEL_LIGHT
     // Fork enhancement: both sums at the pixel, on the interpolated normal.
+#ifdef WOW_ENH_BUMP
+    let px_n = enh_bump(
+        normalize(in.world_normal),
+        in.world_position.xyz,
+        dot(color, vec3<f32>(0.299, 0.587, 0.114)),
+    );
+#else
     let px_n = normalize(in.world_normal);
+#endif
     var sun_vis = 1.0;
     // How far the shadow map replaces the baked MCSH bit, 0 at night (`enhanced_sun`).
     var map_law = 0.0;

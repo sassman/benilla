@@ -528,6 +528,15 @@ impl MaterialExtension for TerrainExtension {
                 fragment.shader_defs.push("WOW_ENH_PIXEL_LIGHT".into());
             }
         }
+        if let (Some(strength), Some(fragment)) =
+            (benilla_enhanced::bump(), descriptor.fragment.as_mut())
+        {
+            fragment.shader_defs.push("WOW_ENH_BUMP".into());
+            fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                "ENH_BUMP_STRENGTH".into(),
+                (strength * 1000.0).round() as u32,
+            ));
+        }
         if benilla_enhanced::sun_shadows() {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_ENH_SUN_SHADOW".into());

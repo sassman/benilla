@@ -23,7 +23,24 @@ pub fn cutout_coverage() -> bool {
 /// sun's diffuse hardly moves, being near linear in the normal.
 pub fn pixel_light() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    on(&ON, "WOW_ENH_PIXEL_LIGHT") || sun_shadows()
+    on(&ON, "WOW_ENH_PIXEL_LIGHT") || sun_shadows() || bump().is_some()
+}
+
+/// `WOW_ENH_BUMP=1`: relief on the ground and the static world from each texel's own brightness,
+/// the stand-in for normal maps the 1.12 textures do not have. Characters and creatures are left
+/// smooth: painted skin and cloth emboss badly. Implies [`pixel_light`], whose normal it tilts.
+/// The value is its strength, 0 to 3, from `WOW_ENH_BUMP_STRENGTH` (1.0 when unset).
+pub fn bump() -> Option<f32> {
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        on(&ON, "WOW_ENH_BUMP").then(|| {
+            std::env::var("WOW_ENH_BUMP_STRENGTH")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(1.0, |v| v.clamp(0.0, 3.0))
+        })
+    })
 }
 
 /// `WOW_ENH_SUN_SHADOW=1`: a shadow map from the sun feeds the reference's own shadow laws, where
