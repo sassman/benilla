@@ -68,11 +68,7 @@ const WORD_MATTE: u32 = 1 << 28;
 /// On unless `WOW_STATIC_GX=0`; read once, and the plugin registers nothing when off.
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // Fork enhancement: the retained pass neither casts into nor reads the sun's shadow map, so
-    // sun shadows put the static world back on the entity path.
-    *ON.get_or_init(|| {
-        std::env::var("WOW_STATIC_GX").as_deref() != Ok("0") && !benilla_enhanced::sun_shadows()
-    })
+    *ON.get_or_init(|| std::env::var("WOW_STATIC_GX").as_deref() != Ok("0"))
 }
 
 /// `WOW_WMO_BIAS=0`: the authored batch-order nudge bakes as zero, as in `model_material`.
@@ -705,7 +701,10 @@ impl Plugin for StaticGxPlugin {
             )
                 .chain_ignore_deferred()
                 .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                // Fork enhancement: a shadow-casting light runs its own visibility check after
+                // the cameras', and bevy_pbr's shadow specialization unwraps the same tick.
+                .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         );
         render::build(app);
     }

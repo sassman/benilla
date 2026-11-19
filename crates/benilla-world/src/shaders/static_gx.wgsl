@@ -69,6 +69,98 @@ const WORD_MATTE: u32 = 268435456u;    // 1 << 28: ShadeSel::Matte, fixed intens
 // The alpha-test cutout reference 224/255, as wow_model.wgsl's VANILLA_ALPHA_KEY.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
 
+#ifdef WOW_ENH_SUN_SHADOW
+// Fork enhancement: the sun's shadow map, as `wow_model.wgsl` reads it. This pass has its own
+// bind groups, so bevy_pbr's shadow module (bound to its mesh view layout) cannot be imported:
+// the cascade pick, the biases and the filter below copy `bevy_pbr::shadows` and
+// `shadow_sampling`'s Castano kernel, the default filter the entity path samples with.
+#import bevy_pbr::mesh_view_types::Lights
+
+@group(2) @binding(0) var<uniform> lights: Lights;
+@group(2) @binding(1) var sun_maps: texture_depth_2d_array;
+@group(2) @binding(2) var sun_maps_cmp: sampler_comparison;
+
+// The sun's visibility at the pixel being lit, 1.0 in the vertex stage.
+var<private> enh_sun_vis: f32 = 1.0;
+// How far the shadow map replaces the baked shade, 0 at night (`enhanced_sun`).
+var<private> enh_map_law: f32 = 0.0;
+
+fn gx_sun_tap(uv: vec2<f32>, depth: f32, layer: i32) -> f32 {
+    return textureSampleCompareLevel(sun_maps, sun_maps_cmp, uv, layer, depth);
+}
+
+fn gx_sun_filter(light_local: vec2<f32>, depth: f32, layer: i32) -> f32 {
+    let size = vec2<f32>(textureDimensions(sun_maps));
+    let inv = 1.0 / size;
+    let uv = light_local * size;
+    var base_uv = floor(uv + 0.5);
+    let s = uv.x + 0.5 - base_uv.x;
+    let t = uv.y + 0.5 - base_uv.y;
+    base_uv = (base_uv - 0.5) * inv;
+    let uw = vec3<f32>(4.0 - 3.0 * s, 7.0, 1.0 + 3.0 * s);
+    let u = vec3<f32>((3.0 - 2.0 * s) / uw.x - 2.0, (3.0 + s) / uw.y, s / uw.z + 2.0);
+    let vw = vec3<f32>(4.0 - 3.0 * t, 7.0, 1.0 + 3.0 * t);
+    let v = vec3<f32>((3.0 - 2.0 * t) / vw.x - 2.0, (3.0 + t) / vw.y, t / vw.z + 2.0);
+    var sum = 0.0;
+    for (var j = 0; j < 3; j = j + 1) {
+        for (var i = 0; i < 3; i = i + 1) {
+            sum += uw[i] * vw[j] * gx_sun_tap(base_uv + vec2<f32>(u[i], v[j]) * inv, depth, layer);
+        }
+    }
+    return sum / 144.0;
+}
+
+fn gx_sun_cascade(ci: u32, P: vec3<f32>, n: vec3<f32>) -> f32 {
+    let light = &lights.directional_lights[0];
+    let cascade = &(*light).cascades[ci];
+    let offset = (*light).shadow_normal_bias * (*cascade).texel_size * n
+        + (*light).shadow_depth_bias * (*light).direction_to_light;
+    let clip = (*cascade).clip_from_world * vec4<f32>(P + offset, 1.0);
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    if (any(ndc.xy < vec2<f32>(-1.0)) || ndc.z < 0.0 || any(ndc > vec3<f32>(1.0))) {
+        return 1.0;
+    }
+    let local = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    return gx_sun_filter(local, ndc.z, i32((*light).depth_texture_base_index + ci));
+}
+
+// Sets `enh_sun_vis` and `enh_map_law` for the pixel at P.
+fn gx_sun_fetch(P: vec3<f32>, n: vec3<f32>) {
+    if (lights.n_directional_lights == 0u) {
+        return;
+    }
+    let light = &lights.directional_lights[0];
+    // The shadow sun's colour carries the tuning (`enhanced_sun::aim_sun`): red the shadow
+    // strength, blue the day share. Past the last cascade the pixel is lit, on the map's law.
+    let tune = (*light).color;
+    enh_map_law = tune.b;
+    let depth = -(view.view_from_world * vec4<f32>(P, 1.0)).z;
+    let count = (*light).num_cascades;
+    var ci = count;
+    for (var i = 0u; i < count; i = i + 1u) {
+        if (depth < (*light).cascades[i].far_bound) {
+            ci = i;
+            break;
+        }
+    }
+    if (ci >= count) {
+        return;
+    }
+    var vis = gx_sun_cascade(ci, P, n);
+    if (ci + 1u < count) {
+        let far = (*light).cascades[ci].far_bound;
+        let next_near = (1.0 - (*light).cascades_overlap_proportion) * far;
+        if (depth >= next_near) {
+            vis = mix(vis, gx_sun_cascade(ci + 1u, P, n), (depth - next_near) / (far - next_near));
+        }
+    }
+    enh_sun_vis = mix(1.0, vis, tune.r * tune.b);
+}
+#endif
+
 // ---- mirrored law (wow_model.wgsl) ----
 
 fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
@@ -120,7 +212,12 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec4<f32> {
 // authors none; `point_lit.w` counts the bound point lights.
 fn vertex_light(normal: vec3<f32>, point_lit: vec4<f32>, vc: vec4<f32>, word: u32) -> vec3<f32> {
     let n_lit = wow_normalize(normal);
+#ifndef WOW_ENH_SUN_SHADOW
     let L = -normalize(wow_light.light_sun.xyz);
+#else
+    // Fork enhancement: a shadowed pixel loses the sun's N·L.
+    let L = -normalize(wow_light.light_sun.xyz) * enh_sun_vis;
+#endif
     let ndotl = max(dot(n_lit, L), 0.0);
     // The FFP light sum, unclamped: GL clamps the lit colour once, after the material colour.
     let sum_nl = wow_light.light_ambient.rgb + wow_light.light_diffuse.rgb * ndotl;
@@ -180,8 +277,16 @@ fn vertex_light(normal: vec3<f32>, point_lit: vec4<f32>, vc: vec4<f32>, word: u3
         // ---- exterior ADT doodads and exterior MODD props ----
         // Model2.bls order-2 SH sun lobe at intensity 0.5 Shaded (MCSH), 1.0 Matte, 2.5 Lit,
         // baked unclamped as wow_model.wgsl's (`0x71c4e0`); only the per-vertex sum clamps.
+#ifndef WOW_ENH_SUN_SHADOW
         let shade_t = select(1.0, 0.0, (word & WORD_SHADE_LIT) != 0u);
         let intensity = select(mix(2.5, 0.5, shade_t), 1.0, (word & WORD_MATTE) != 0u);
+#else
+        // Fork enhancement: the shadow map is the shade, 1.0 lit and 0.5 shadowed as
+        // `wow_model.wgsl` takes a doodad; at night the baked shade comes back.
+        let baked_t = select(1.0, 0.0, (word & WORD_SHADE_LIT) != 0u);
+        let baked_i = select(mix(2.5, 0.5, baked_t), 1.0, (word & WORD_MATTE) != 0u);
+        let intensity = mix(baked_i, mix(0.5, 1.0, enh_sun_vis), enh_map_law);
+#endif
         let sun_dc = wow_light.grade.yzw * intensity;
         let sun_lobe = vec3<f32>(
             wow_light.sh_c10_r.w + sun_dc.x
@@ -241,6 +346,12 @@ struct GxVsOut {
 // Fork enhancement: the vertex stage's light law at one pixel, on the interpolated normal.
 fn enh_pixel_primary(vs: GxVsOut) -> vec3<f32> {
     let n = wow_normalize(vs.normal);
+#ifdef WOW_ENH_SUN_SHADOW
+    // Outdoors only: an interior takes no sun.
+    if ((vs.word & WORD_INTERIOR) == 0u) {
+        gx_sun_fetch(vs.world_position.xyz, n);
+    }
+#endif
     var lit = vec4<f32>(0.0);
     if ((vs.word & (WORD_WMO | WORD_INTERIOR)) == 0u) {
         lit = point_light_sum(vs.world_position.xyz, n, vs.anchor);
@@ -402,4 +513,46 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
     }
     // Gamma-space output; every draw here is opaque, so alpha is 1.0 or the cutout's coverage.
     return vec4<f32>(rgb, coverage);
+}
+
+// ---- Fork enhancement: the sun's shadow pass ----
+//
+// Depth only, into one cascade of the shadow map; `view` is that cascade's. An opaque pipeline
+// binds no fragment stage, a cutout one tests alpha as the pass above does.
+
+struct GxCasterOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) word: u32,
+}
+
+@vertex
+fn caster_vertex(v: GxVertex) -> GxCasterOut {
+    var out: GxCasterOut;
+    out.uv = v.uv;
+    out.word = v.word;
+    // The exile kill bit, as above: an exiled item casts from its entity.
+    if ((recs[v.word & 0xffffu].w & 1u) != 0u) {
+        out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        return out;
+    }
+    out.position = view.clip_from_world * vec4<f32>(v.position + cell.origin.xyz, 1.0);
+#ifdef GX_CLAMP_DEPTH
+    // No depth-clip control on this device: a caster in front of the cascade's near plane is
+    // pressed onto it, where the rasterizer would clip it away.
+    out.position.z = min(out.position.z, out.position.w);
+#endif
+    return out;
+}
+
+@fragment
+fn caster_fragment(in: GxCasterOut) {
+    let textured = (in.word & WORD_TEXTURED) != 0u;
+    let layer = select(0, i32(recs[in.word & 0xffffu].x), textured);
+    // One sampler serves: a card's alpha edge does not sit on its wrap seam. Mipped like the
+    // entity path's caster, so a placement casts the same on either path.
+    let alpha = textureSample(tex_array, samp_repeat, in.uv, layer).a;
+    if (textured && alpha < VANILLA_ALPHA_KEY) {
+        discard;
+    }
 }

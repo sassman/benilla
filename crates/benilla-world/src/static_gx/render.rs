@@ -121,6 +121,8 @@ pub(crate) struct GxWorld {
 
 use super::pool::GxTexturePool;
 
+mod sun;
+
 /// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`. Bit 0 is the
 /// kill bit and bits 1..=13 the probe slot.
 const RECORD_FOG_BIT: u32 = 1 << 14;
@@ -171,6 +173,9 @@ struct GxPipelines {
     /// Keyed `(cutout, two_sided)`, re-specialized if the world view's (samples, format) changes.
     pipelines: HashMap<(bool, bool), CachedRenderPipelineId>,
     specialized_for: Option<(u32, TextureFormat)>,
+    /// Fork enhancement: the sun shadow map's group and the depth-only pipelines (`sun`).
+    sun_layout: BindGroupLayoutDescriptor,
+    casters: HashMap<(bool, bool), CachedRenderPipelineId>,
 }
 
 fn init_pipelines(mut commands: Commands, render_device: Res<RenderDevice>) {
@@ -224,6 +229,8 @@ fn init_pipelines(mut commands: Commands, render_device: Res<RenderDevice>) {
         sampler_clamp: make("static_gx_clamp", AddressMode::ClampToEdge),
         pipelines: HashMap::default(),
         specialized_for: None,
+        sun_layout: sun::receive_layout(),
+        casters: HashMap::default(),
     });
 }
 
@@ -319,11 +326,17 @@ fn prepare_static_gx(
                 if coverage {
                     defs.push(ShaderDefVal::from("WOW_ENH_A2C"));
                 }
+                // Fork enhancement: the light law reads the sun's shadow map from group 2.
+                let mut layout = vec![pipes.view_layout.clone(), pipes.cell_layout.clone()];
+                if benilla_enhanced::sun_shadows() {
+                    defs.extend(sun::receive_defs());
+                    layout.push(pipes.sun_layout.clone());
+                }
                 let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(
                         format!("static_gx c{} t{}", u8::from(cutout), u8::from(two_sided)).into(),
                     ),
-                    layout: vec![pipes.view_layout.clone(), pipes.cell_layout.clone()],
+                    layout,
                     vertex: VertexState {
                         shader: shader.clone(),
                         shader_defs: defs.clone(),
@@ -362,6 +375,9 @@ fn prepare_static_gx(
             }
         }
         pipes.specialized_for = Some(key);
+        if benilla_enhanced::sun_shadows() {
+            sun::queue_casters(&mut pipes, &pipeline_cache, &render_device, &shader);
+        }
     }
 
     // Every published map empty is a map change (`StaticGx::clear`): reset the pool and cache.
@@ -447,14 +463,64 @@ fn prepare_static_gx(
             cache.wmos.insert(*entity, gpu);
         }
     }
+    // Fork enhancement: a region out of view still casts into it, so the shadow pass needs every
+    // region near the eye assembled, not only the admitted ones.
+    let casting = benilla_enhanced::sun_shadows();
+    if casting {
+        let eye = view.world_from_view.translation();
+        let cache = &mut *cache;
+        let mut assemble = |draw: &GxCellDraw| {
+            sun::in_reach(draw, eye)
+                .then(|| {
+                    assemble_region(
+                        draw,
+                        &mut pool,
+                        &pipes,
+                        &pipeline_cache,
+                        &render_device,
+                        &render_queue,
+                        &images,
+                    )
+                })
+                .flatten()
+        };
+        for (cell, draw) in &gx.cells {
+            if !cache.cells.contains_key(cell) {
+                if let Some(gpu) = assemble(draw) {
+                    cache.cells.insert(*cell, gpu);
+                }
+            }
+        }
+        for (entity, draw) in &gx.wmos {
+            if !cache.wmos.contains_key(entity) {
+                if let Some(gpu) = assemble(draw) {
+                    cache.wmos.insert(*entity, gpu);
+                }
+            }
+        }
+        for (entity, draw) in &gx.props {
+            if !cache.props.contains_key(entity) {
+                if let Some(gpu) = assemble(draw) {
+                    cache.props.insert(*entity, gpu);
+                }
+            }
+        }
+    }
     pool.drain_pending(&render_device, &render_queue);
 
     // The kill-bit sync: on a new bitmap revision, rewrite the kill column, re-upload and rebuild
-    // the runs. A cell that changed out of view syncs on re-entry.
-    for vis in &gx.visible {
-        let GxDoodadVis::Cell(cell) = vis else {
-            continue; // prop regions carry no faders
-        };
+    // the runs. A cell that changed out of view syncs on re-entry; with the sun's shadow pass on,
+    // every assembled cell syncs, since an out-of-view cell still casts.
+    let visible_cells = gx.visible.iter().filter_map(|vis| match vis {
+        GxDoodadVis::Cell(cell) => Some(*cell),
+        GxDoodadVis::Prop(..) => None, // prop regions carry no faders
+    });
+    let sync_cells: Vec<(i32, i32)> = if casting {
+        cache.cells.keys().copied().collect()
+    } else {
+        visible_cells.collect()
+    };
+    for cell in &sync_cells {
         let (Some(gpu), Some(draw)) = (cache.cells.get_mut(cell), gx.cells.get(cell)) else {
             continue;
         };
@@ -666,13 +732,14 @@ impl ViewNode for StaticGxNode {
         &'static ViewDepthTexture,
         &'static ViewUniformOffset,
         &'static StaticGxView,
+        sun::SunBindQuery,
     );
 
     fn run<'w>(
         &self,
         _graph: &mut RenderGraphContext,
         render_context: &mut RenderContext<'w>,
-        (target, depth, view_offset, _marker): QueryItem<'w, '_, Self::ViewQuery>,
+        (target, depth, view_offset, _marker, sun_bind): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let _t = super::gx_perf_guard(4);
@@ -685,6 +752,13 @@ impl ViewNode for StaticGxNode {
         let pipeline_cache = world.resource::<PipelineCache>();
         let Some(view_bind) = world.get_resource::<GxViewBind>() else {
             return Ok(());
+        };
+        // Fork enhancement: the lit pipelines read the sun's shadow map from group 2, so without
+        // it nothing draws.
+        let sun_bind = match (benilla_enhanced::sun_shadows(), sun_bind) {
+            (false, _) => None,
+            (true, (Some(bind), Some(offset))) => Some((bind, offset)),
+            (true, _) => return Ok(()),
         };
         let meshes = world.resource::<RenderAssets<RenderMesh>>();
         let allocator = world.resource::<MeshAllocator>();
@@ -738,6 +812,9 @@ impl ViewNode for StaticGxNode {
         });
         let span = diagnostics.pass_span(&mut pass, "static_gx");
         pass.set_bind_group(0, &view_bind.0, &[view_offset.offset]);
+        if let Some((bind, offset)) = sun_bind {
+            pass.set_bind_group(2, &bind.0, &[offset.offset]);
+        }
         for (gpu, draw, sel) in &resolved {
             let Some(mesh) = meshes.get(draw.mesh.id()) else {
                 continue;
@@ -810,6 +887,9 @@ pub(super) fn build(app: &mut App) {
             Core3d,
             (Node3d::StartMainPass, StaticGxLabel, Node3d::MainOpaquePass),
         );
+    if benilla_enhanced::sun_shadows() {
+        sun::build(render_app);
+    }
 }
 
 /// Copy the collector's published half into the extractable resource.
