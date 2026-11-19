@@ -27,6 +27,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-11-ao` | screen-space ambient occlusion on the opaque world | `WOW_ENH_AO=1`, `WOW_ENH_AO_STRENGTH` (0..1, default 0.7) | door frames, beams, where props and characters meet the ground, the base of grass tufts |
 | `enhanced-12-shafts` | sunlight scattered in the air, off the sun's shadow map | `WOW_ENH_SHAFTS=1`, `WOW_ENH_SHAFTS_STRENGTH` (0..2, default 0.7); needs `WOW_ENH_SUN_SHADOW` | looking towards the sun under trees: a warm haze the shadows cut into; away from the sun nearly nothing |
 | `enhanced-13-bump` | relief on ground and static scenery from the textures' own brightness | `WOW_ENH_BUMP=1`, `WOW_ENH_BUMP_STRENGTH` (0..3, default 1) | roots, cobbles and bark under a light: the painted detail catches it |
+| `enhanced-14-reflect` | water mirrors what the camera already drew | `WOW_ENH_WATER_REFLECT=1`, `WOW_ENH_WATER_REFLECT_STRENGTH` (0..1, default 1) | water seen at a flat angle: banks, huts, trunks and sky mirrored, moving with the ripples |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -57,7 +58,9 @@ but no grade; the grade at its defaults moves every pixel, MAE 6.23 and 6.19. It
 0.22 on both scenarios with the whole stack on, all of it in creases and at contact lines.
 Iteration 12: 0.000 off; `water-noon` MAE 5.03 against shadows alone, `felwood-night` 0.000, the
 day share being 0 at night. Iteration 13: 0.000 off and 0.000 with shadows but no relief; with
-it, MAE 0.40 (`water-noon`) and 2.26 (`felwood-night`, whose floor is all roots).
+it, MAE 0.40 (`water-noon`) and 2.26 (`felwood-night`, whose floor is all roots). Iteration 14:
+0.000 off (`water-noon` again with the one stray pixel, the same one at 2257,639); with it, MAE
+1.51 (`water-noon`) and 0.03 (`felwood-night`), on the water alone.
 
 ## Sun shadows as built (iteration 5)
 
@@ -190,10 +193,39 @@ the sun, point lights, the terrain sheen and the shadow bias all read the tilted
 Generated normal maps (below) would replace the height guess with real data; the lighting side
 they need is this iteration's.
 
+## Water reflections as built (iteration 14)
+
+Screen-space, not planar. A mirrored second render of the world stays out of reach while
+benilla's own passes (the retained static pass and its visibility walk, the effect stream, the
+sky) serve exactly one `WorldCamera`, so the water reflects what that camera already drew:
+
+- **The copy** (`benilla_world::enhanced_reflect`, `enh_scene_copy.wgsl`): after the opaque pass
+  and ambient occlusion, the scene's colour and eye depth go into a 1280x720 image.
+- **The march** (`liquid.wgsl`, `enh_reflect`): the liquid material binds that image. Each lit
+  water pixel reflects its view ray about the surface normal, tilted by the animated sheet's
+  ripple, and steps along it across the copy until the ray passes behind what the copy holds
+  there. A ray that never does shows what lies far along it: sky or distant ground.
+- **The blend**: Schlick's Fresnel for water, so it is a mirror at a flat angle and nearly clear
+  looking straight down, faded out towards the screen's edge.
+
+Open, all of them the method's own limits:
+
+- **Only what is on screen can be mirrored.** A tree above the top of the frame has no
+  reflection, and one fades as it nears the edge. Turning the camera changes what the water
+  shows.
+- **Nothing blended is mirrored**: other water, particles, glows, and light shafts are drawn
+  after the copy.
+- **The march is coarse**: 28 growing steps with no refinement, so tall reflections can show
+  vertical stepping.
+- **Magma, slime and interior pools** are unlit in the reference and reflect nothing.
+- The liquid material's bind group gained a texture and a sampler for every run; with the
+  enhancement off they hold bevy's fallback texture and the shader never reads them.
+
 ## Roadmap to unblock
 
-Sun shadows (iterations 5-9), the colour grade (10), ambient occlusion (11) and light shafts (12)
-are in. Normal maps wait on generated textures; water reflections need a pass of our own.
+Everything on the original list is built in some form. Two of them are stand-ins for the full
+version: relief from brightness (13) for generated normal maps, and screen-space reflections (14)
+for a mirrored render.
 
 ### Normal maps and PBR materials
 
@@ -211,16 +243,15 @@ Steps 1 and 2 alone give sharper textures up close with no lighting change.
 Expected: strong on brick, stone, bark and plate under a moving light; risky on hand-painted
 textures with painted shading, which can end up lit twice. Only as good as the generated maps.
 
-### Water reflections
+### Planar water reflections
 
-Bevy's SSR needs deferred rendering, which benilla does not use. The route is a pass of our own:
-the scene mirrored at the water height into a texture, blended in `liquid.wgsl`.
+The full version of iteration 14: the scene rendered a second time, mirrored at the water height.
 
 1. A second world camera mirrored at the water plane, with a clip plane at the surface.
 2. Every pass of benilla's own taught a second view: `static_gx` and its visibility walk, the
    effect stream and the sky all serve exactly one `WorldCamera` today. This is the blocker, the
    work of iteration 9 once per pass.
-3. `liquid.wgsl` reading the texture, weighted by the viewing angle.
+3. `liquid.wgsl` reading that texture where the screen-space march misses.
 
-Expected: lakes and coasts that mirror sky, terrain and buildings, at roughly twice the scene's
-draw cost while water is in view.
+Expected: reflections of what is off screen, at roughly twice the scene's draw cost while water
+is in view.
