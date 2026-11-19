@@ -102,3 +102,40 @@ no-leakage check.
 - WMO textures join the pack next, so cities and Razor Hill's huts read enhanced.
 - The pack loader logs nothing; a load-count line would make run proofs cheaper.
 - A Durotar or Barrens capture scenario, so the byte-exact flow can also show the pack on.
+
+### assets-02-terrain-res
+
+Engine side, closing the pilot's three smaller opens in one iteration: terrain layer
+arrays build at 1024 when the pack is on (`layer_tex_size()`; the reference 256 stays the
+unset value, pinned by a test), the pack logs its first serve and each file at debug, and
+a `durotar-noon` capture scenario frames Razor Hill tileset ground for the byte-exact flow.
+
+**Results.** Razor Hill's ground recovers the painted detail the pilot lost: the dune's
+diagonal brush streaks and the marbled colour are back, judged in a three-way crop against
+the pilot's flat orange. What stays lost is the fine gravel speckle — that is the upscaler
+denoising, a pipeline question now, not a resolution clamp. `durotar-noon` off against on
+moves hard (whole-frame MAE 6.687, a third of all pixels), the off frame is byte-identical
+to the pre-change build, and the landmark MAEs sit at 0.0153/0.0218/0.0176. No seams, no
+tile-boundary mismatch in the static frames; a pan capture would settle flicker proper.
+
+**Cost.** Decoded 1024 RGBA8 layer slots take ~25x the layer-array memory of the packed
+256 blocks (~251 MiB against ~10 MiB on the Durotar scene). Encoding the pack as
+KTX2/BC instead of PNG is the opened fix. Perf stayed clean; the pack-on runs hitched
+less than off.
+
+### assets-03-wmo
+
+Pipeline side, no engine change: the buildings join the pack. Scoped by reading the
+texture lists out of the WMO files themselves — Orgrimmar is one WMO, and the building
+surfaces live under `Dungeons\Textures\` — the bake gains the WMO families of the three
+landmarks. Wrap padding now also covers the tiling wall families, a guard stops the
+colour bleed from smearing WMO walls (their alpha is a blend weight over real colour, not
+transparency), and the whole bake is one command, `scripts/enhance-textures/bake.sh`.
+Generated normal maps for every pack texture are staged alongside for the next iteration.
+
+**Results.** Buildings change at all three landmarks: Orgrimmar's roof shingles, rope
+wraps and log grain; Razor Hill's tusk canvas stitching and birch bark rings; the
+Crossroads tower. One regression found: the Crossroads stone wall loses its crisp block
+definition to over-smoothing, the same denoising family as the gravel speckle. Opened:
+per-family model choice in the bake — a sharper, detail-preserving model for stone and
+gravel, the pipeline's documented iterate point.
