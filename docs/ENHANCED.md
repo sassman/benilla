@@ -24,6 +24,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-08-shadow-tuning` | shadows fade out at night; strength knobs | `WOW_ENH_SHADOW_STRENGTH`, `WOW_ENH_SHADOW_WATER` (0..1, default 1), `WOW_ENH_SHADOW_NIGHT=1` | the night frame is the reference's again; shaded ground and water at a lower strength |
 | `enhanced-09-static-fast` | static scenery back on its fast path while shadows are on | part of `WOW_ENH_SUN_SHADOW` | nothing: the frame matches iteration 8; CPU time per frame drops |
 | `enhanced-10-grade` | a contrast curve and a saturation scale on the final frame | `WOW_ENH_GRADE=1`, `WOW_ENH_GRADE_CONTRAST` (0..1, default 0.25), `WOW_ENH_GRADE_SATURATION` (0..2, default 1.15) | the whole frame: deeper darks, fuller colour; the night gets darker |
+| `enhanced-11-ao` | screen-space ambient occlusion on the opaque world | `WOW_ENH_AO=1`, `WOW_ENH_AO_STRENGTH` (0..1, default 0.7) | door frames, beams, where props and characters meet the ground, the base of grass tufts |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -50,7 +51,8 @@ a rerun came back identical, so that capture is not strictly byte-repeatable. It
 against the frame with per-pixel light alone (1832 pixels differ). Iteration 9: 0.000 off; with
 shadows on, MAE 0.002 (`water-noon`, 15600 pixels) and 0.000 (`felwood-night`) against the same
 build on the entity path (`WOW_STATIC_GX=0`). Iteration 10: 0.000 off and 0.000 with shadows
-but no grade; the grade at its defaults moves every pixel, MAE 6.23 and 6.19.
+but no grade; the grade at its defaults moves every pixel, MAE 6.23 and 6.19. Iteration 11: 0.000 off; MAE
+0.22 on both scenarios with the whole stack on, all of it in creases and at contact lines.
 
 ## Sun shadows as built (iteration 5)
 
@@ -114,23 +116,34 @@ amounts reach the shader as defs in thousandths, so the combine's uniform keeps 
 shape. It grades the glue screens' 3D scenes too, since they share the combine; the UI is drawn
 after it and is not graded. The defaults are a first guess, untuned.
 
+## Ambient occlusion as built (iteration 11)
+
+Bevy's SSAO was not usable: it requires a depth and normal prepass, refuses any `Msaa` but `Off`,
+and only bevy's lighting reads its result. `benilla_world::enhanced_ao` is a pass of our own that
+needs neither prepass nor a change to the lit shaders:
+
+- **Where**: after the opaque pass, before the blended one, on the world camera only. Water,
+  particles and glows are drawn afterwards and are not darkened.
+- **Gather** (`enh_ao.wgsl`): the scene's own depth buffer, sample 0 when multisampled, to one
+  occlusion factor per pixel by the Scalable Ambient Obscurance estimator; normals are rebuilt
+  from depth. Radius 1.1 yd, faded out between 45 and 75 yd.
+- **Composite**: a depth-aware 4x4 blur of the factor, multiplied into the scene's colour
+  attachment, multisampled when the scene is.
+
+Open:
+
+- **It darkens all light, not the ambient share alone.** A crease in full sun darkens as much as
+  one in shade. Applying it to ambient only means reading the factor in the three lit shaders.
+- **Cutout cards occlude each other**: grass tufts and leaf cards get dark seams where blades
+  cross. It reads as depth on grass; on a thin canopy it can read as dirt.
+- **Near the camera the radius is capped** at 12% of the frame height, so very close surfaces
+  get a narrower band than their distance asks for.
+- **No GPU timing**: the pass is two full-screen draws, the gather with 17 depth reads per pixel.
+
 ## Roadmap to unblock
 
-Per-pixel lighting (iteration 4), the shadow sun (iteration 5) and a depth pass that runs
-benilla's skinning (iteration 6) are in. Ambient occlusion builds on that depth pass; normal maps
-wait on generated textures.
-
-### Ambient occlusion
-
-Bevy's SSAO requires `DepthPrepass` and `NormalPrepass`, refuses any `Msaa` but `Off`, and only
-Bevy's lighting reads its result.
-
-1. Normals in the depth-only vertex stage of iteration 6, and a camera depth and normal prepass.
-2. The multisampling conflict: an occlusion pass of our own, or a post-process anti-aliasing in
-   place of iteration 1.
-3. The result applied to the ambient share in our shaders.
-
-Expected: depth in shade, where 1.12 is flattest: interiors, under roofs, between rocks.
+Sun shadows (iterations 5-9), the colour grade (10) and ambient occlusion (11) are in. Normal
+maps wait on generated textures; light shafts and water reflections each need a pass of our own.
 
 ### Normal maps and PBR materials
 
