@@ -310,3 +310,34 @@ orc-name over-selection no WMO references.
 finding's denoising family again — making them candidates for the sharp list; a
 maintainer call, since the family line between "painted roots" and "ground detail" is
 taste.
+
+### assets-10-reshade
+
+The assets-09 open closes, and not the way it was opened: the Felwood root mats were
+candidates for the sharp list, but a Siax trial amplifies the source's DXT compression
+blocks into false hard edges on these organic tiles — the model swap is ruled out, not
+deferred. What the mats actually lose under Remacri is not resolution but shading: the
+upscaler lifts the deep shadow pockets between the roots, and at viewing distance those
+pockets are the structure. The fix is a luminance transfer, `reshade.py`: multiply the
+upscaled texture by the ratio of the source's blurred luminance to the upscale's (sigma
+6, gain clamped to [0.25, 4] so near-black quotients cannot blow out), which keeps the
+upscaler's clean texels and moves only the low-frequency brightness field back to the
+source's. The step is per-family and opt-in — `RESHADE_FAMILIES` beside the sharp list,
+same pattern grammar, independent of the model split — and runs after the upscale but
+before the maps, so the restored shading also feeds the generated normals and roughness.
+The blur is a separable float Gaussian (torch, already a pipeline dependency): an 8-bit
+blur would quantize the gain exactly where it matters, in the near-black pockets.
+
+**Results.** The list ships with one pattern, the Felwood root family, six tiles
+(`_s` and Alpha variants included — they are diffuse-like and take the same path).
+Alpha stays byte-identical through the step on all six. The float blur agrees with the
+ImageMagick prototype that was judged good at MAE 0.3. Texel-level, the reshade moves
+the pack PNGs by MAE 1.8–2.4; in game, `felwood-noon` moves by MAE 3.4 against the
+pre-reshade pack with the heat on the root mat, and a same-pack repeat capture is
+bit-identical, so the whole delta is the pack change. The crops show the shadow web
+between the roots back where the pre-reshade mat reads flat. No crate code changes;
+with every switch unset nothing reads the pack.
+
+**Opened.** Other painted-shading families likely flatten the same way — the mechanism
+now exists and takes one pattern per family, but each addition is judged on its own
+crops, not swept in.
