@@ -193,14 +193,15 @@ fn pack(fallback: [u8; 4], layers: Vec<RawLayer>, bc_supported: bool) -> PackedL
     }
 }
 
-/// The flat tangent normal (0, 0, 1) as RGB; alpha 0 marks "no pack map", the weight the shader
-/// mixes the brightness guess back in by.
-pub(crate) const NORMAL_NEUTRAL: [u8; 4] = [128, 128, 255, 0];
+/// The flat tangent normal (0, 0, 1) as RGB; alpha 255 is the material map's "no roughness"
+/// sentinel (`roughness.py`), so the fill shades by the brightness guess. Availability rides the
+/// per-layer flag bit on the vertex layer word ([`crate::adt::LAYER_HAS_MAP`]), not this alpha.
+pub(crate) const NORMAL_NEUTRAL: [u8; 4] = [128, 128, 255, 255];
 
 /// Fork enhancement (`benilla_enhanced::normal_maps`): the tile's generated normal maps as a
 /// second array, layer-parallel to the colour one so the shader reuses the vertex indices, at
-/// the colour array's `size`. A layer the pack has no map for fills neutral; a pack map encodes
-/// opaque, so the blended alpha is the per-pixel availability. Baked BC7 maps pass through as
+/// the colour array's `size`. A layer the pack has no map for fills neutral; alpha carries the
+/// baked roughness under its sentinel ([`NORMAL_NEUTRAL`]). Baked BC7 maps pass through as
 /// blocks, the neutral fill synthesised in kind; a PNG map, or a device without BC, decodes.
 pub(crate) fn pack_normal_layers(chains: Vec<Option<BlpMipChain>>, size: u32) -> PackedLayers {
     pack_normals(chains, size, crate::gpu_blp::bc_supported())
@@ -707,9 +708,8 @@ mod tests {
         );
     }
 
-    /// A layer the pack has no map for packs the neutral tangent normal at alpha 0; one with a
-    /// map keeps the decoded texels, whose alpha (opaque PNG) is the availability the shader
-    /// blends by.
+    /// A layer the pack has no map for packs the neutral tangent normal at the roughness
+    /// sentinel; one with a map keeps the decoded texels verbatim, roughness alpha and all.
     #[test]
     fn a_missing_normal_map_packs_the_neutral_fill() {
         let mut real = synthetic_chain(256, 9);
@@ -734,7 +734,7 @@ mod tests {
                     .0
                     .iter()
                     .all(|px| *px == NORMAL_NEUTRAL),
-                "the {name} layer is the neutral normal at alpha 0"
+                "the {name} layer is the neutral normal at the roughness sentinel"
             );
         }
         assert!(
@@ -743,12 +743,13 @@ mod tests {
                 .0
                 .iter()
                 .all(|px| *px == [10, 20, 250, 255]),
-            "a pack map's texels go in verbatim, opaque"
+            "a pack map's texels go in verbatim, alpha and all"
         );
     }
 
     /// Baked BC7 normal maps pass through as blocks, the missing layer synthesised in kind at
-    /// alpha 0; a PNG map in the mix, or no device support, decodes the whole array.
+    /// the roughness sentinel; a PNG map in the mix, or no device support, decodes the whole
+    /// array.
     #[test]
     fn bc7_normal_maps_pass_through_with_a_synthesised_neutral() {
         let size = 1024u32;
@@ -761,7 +762,7 @@ mod tests {
             .map(|i| form_level_bytes(BlpTexels::Bc7, i, size))
             .sum();
         assert_eq!(packed.data.len(), 3 * per_layer);
-        // The neutral fill decodes to the tangent-flat normal at alpha 0, the shader's "no map".
+        // The neutral fill decodes to the tangent-flat normal at the roughness sentinel.
         let top = BlpMipChain {
             texels: BlpTexels::Bc7,
             width: size,

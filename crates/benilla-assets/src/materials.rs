@@ -507,9 +507,10 @@ pub struct TerrainExtension {
     /// Per-chunk MCSH shadow maps (`R` = shadowed); `UV1.y` is the layer, `-1` for none.
     #[texture(110, dimension = "2d_array", visibility(fragment))]
     pub shadow_array: Handle<Image>,
-    /// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated normal maps,
-    /// layer-parallel to `layer_array`, alpha the per-layer availability. `None` binds bevy's
-    /// fallback image, never read with the shader def off.
+    /// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated material maps,
+    /// layer-parallel to `layer_array`, alpha the baked roughness; availability rides the vertex
+    /// layer words (`adt::LAYER_HAS_MAP`). `None` binds bevy's fallback image, never read with
+    /// the shader def off.
     #[texture(111, dimension = "2d_array", visibility(fragment))]
     pub normal_array: Option<Handle<Image>>,
 
@@ -562,6 +563,11 @@ impl MaterialExtension for TerrainExtension {
             // Fork enhancement: the pack's generated maps replace the guess on the same path.
             if benilla_enhanced::normal_maps() {
                 fragment.shader_defs.push("WOW_ENH_NORMAL_MAP".into());
+                // Nested, not beside: the gloss reads the maps' roughness alpha, so without
+                // them the def would only churn the pipeline key for an inert branch.
+                if benilla_enhanced::specular().is_some() {
+                    fragment.shader_defs.push("WOW_ENH_SPECULAR".into());
+                }
             }
         }
         if benilla_enhanced::sun_shadows() {

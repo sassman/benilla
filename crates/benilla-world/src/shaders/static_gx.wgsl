@@ -619,8 +619,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32>
 #ifdef WOW_ENH_NORMAL_MAP
         // The bake rides generated roughness (white rough) in the material map's alpha
         // (`roughness.py`). Alpha 255 means none was baked - a pack from before the roughness
-        // step, or a tileset, whose alpha the terrain path reads as availability - and keeps
-        // the guess; the test sits a little under it so BC7 wobble cannot cross over.
+        // step - and keeps the guess; the test sits a little under it so BC7 wobble cannot
+        // cross over. The terrain path shades by the same convention (terrain.wgsl).
         if ((nrec & 0x80000000u) != 0u && nm.a < 0.992) {
             gloss = 1.0 - nm.a;
         }

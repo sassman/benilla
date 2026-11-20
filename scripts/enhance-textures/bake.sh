@@ -159,9 +159,9 @@ for split in "$MODEL:default" "$SHARP_MODEL:sharp"; do
 done
 
 # 4. Maps: a normal map per pack texture, then its roughness baked into that
-# map's alpha (roughness.py skips tilesets itself: terrain reads the _n alpha
-# as availability). Regenerated every bake, so a re-upscaled diffuse never
-# leaves a stale map behind.
+# map's alpha, tilesets included (terrain reads availability off its per-layer
+# flag bits, so the _n alpha is free to carry roughness). Regenerated every
+# bake, so a re-upscaled diffuse never leaves a stale map behind.
 "$VENV/bin/python" "$REPO/scripts/enhance-textures/normals.py" \
   --model "$REPO/benilla-config/texture-pack-models/1x-PBRify_NormalV3.pth" --dir "$PACK"
 "$VENV/bin/python" "$REPO/scripts/enhance-textures/roughness.py" \

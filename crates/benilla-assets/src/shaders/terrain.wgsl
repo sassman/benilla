@@ -246,9 +246,12 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Per-chunk array indices baked per vertex, COLOR the 4 layers and UV1.x the alpha; constant
-    // across a chunk, so they interpolate back to the integer.
-    let li = vec4<i32>(round(in.color));
+    // Per-chunk array words baked per vertex, COLOR the 4 layer words and UV1.x the alpha;
+    // constant across a chunk, so they interpolate back to the integer. A word is the layer-array
+    // index in its low 16 bits with the fork's flags above (adt.rs `LAYER_HAS_MAP`); with every
+    // switch off the flags are 0 and the mask is the identity.
+    let lw = vec4<u32>(round(in.color));
+    let li = vec4<i32>(lw & vec4<u32>(0xffffu));
     let ai = i32(round(in.uv_b.x));
 
     let tiled = in.uv * t.params.x;
@@ -286,9 +289,10 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         dot(color, vec3<f32>(0.299, 0.587, 0.114)),
     );
 #ifdef WOW_ENH_NORMAL_MAP
-    // The pack's generated maps, blended with the colour's splat weights; the blended alpha is
-    // the layers' availability (0 on the neutral fill), so ground mixing a mapped and an unmapped
-    // layer fades between the map and the guess above.
+    // The pack's generated maps, blended with the colour's splat weights. Each layer's
+    // availability is its word's flag bit, blended with the same weights, so ground mixing a
+    // mapped and an unmapped layer still fades between the map and the guess above; the `_n`
+    // alpha is the baked roughness, not availability.
     let n0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias);
     let n1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias);
     let n2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias);
@@ -297,6 +301,11 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     nm = mix(nm, n1, a.r);
     nm = mix(nm, n2, a.g);
     nm = mix(nm, n3, a.b);
+    let hm = vec4<f32>((lw >> vec4<u32>(16u)) & vec4<u32>(1u));
+    var avail = hm.x;
+    avail = mix(avail, hm.y, a.r);
+    avail = mix(avail, hm.z, a.g);
+    avail = mix(avail, hm.w, a.b);
     // z rebuilds from xy: the maps are unit length, and both the four-way blend above and the
     // pack's BC7 quantisation shorten the sampled vector.
     let nm_xy = nm.rg * 2.0 - vec2<f32>(1.0);
@@ -306,7 +315,25 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         tiled,
         vec3<f32>(nm_xy, sqrt(saturate(1.0 - dot(nm_xy, nm_xy)))),
     );
-    px_n = normalize(mix(px_n, mapped_n, nm.a));
+    px_n = normalize(mix(px_n, mapped_n, avail));
+#ifdef WOW_ENH_SPECULAR
+    // Fork enhancement: measured roughness drives the ground gloss in place of the authored
+    // sheen mask, at the reference sheen's own amplitude (row-9 colour and exponent), so the
+    // statics' strength knob does not dim it. The material map's alpha is roughness, white
+    // rough, with 255 the "none baked" sentinel kept by the guess - tested a little under so
+    // BC7 wobble cannot cross, as static_gx.wgsl tests it. A layer without a map falls back to
+    // the statics' brightness guess; the select is per layer and blends with the splat
+    // weights, so a mapped and an unmapped layer cannot seam at their border.
+    let guess = smoothstep(0.15, 0.7, dot(color, vec3<f32>(0.299, 0.587, 0.114)));
+    let rough = vec4<f32>(n0.a, n1.a, n2.a, n3.a);
+    let measured = hm * (vec4<f32>(1.0) - step(vec4<f32>(0.992), rough));
+    let g = mix(vec4<f32>(guess), vec4<f32>(1.0) - rough, measured);
+    var gloss = g.x;
+    gloss = mix(gloss, g.y, a.r);
+    gloss = mix(gloss, g.z, a.g);
+    gloss = mix(gloss, g.w, a.b);
+    specmask = gloss;
+#endif
 #endif
 #else
     let px_n = normalize(in.world_normal);

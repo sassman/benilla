@@ -2,8 +2,8 @@
 //! `texture_2d_array`s (ground layers, per-chunk alpha, per-chunk MCSH shadow) and the raw doodad
 //! and WMO placements. It builds no meshes: a tile's chunk meshes built here would all land in one
 //! frame, so the app builds them a few per frame. Every vertex carries its chunk's array indices,
-//! `COLOR` the 4 layers and `UV1` the alpha (`.x`) and shadow (`.y`, `-1` none), so a whole tile
-//! shares one material.
+//! `COLOR` the 4 layer words and `UV1` the alpha (`.x`) and shadow (`.y`, `-1` none), so a whole
+//! tile shares one material.
 
 use std::collections::HashMap;
 
@@ -47,11 +47,19 @@ pub struct AdtTile {
     pub chunks: Vec<ChunkMesh>,
 }
 
+/// Fork enhancement (`benilla_enhanced::normal_maps`): bit 16 of a vertex-`COLOR` layer word says
+/// the layer has a pack normal map, so availability rides beside the index instead of the `_n`
+/// alpha, which carries roughness (`roughness.py`'s sentinel convention). `terrain.wgsl` masks
+/// the index and reads the bit; bits 17..=23 stay free - the word crosses as an f32, exact to 24
+/// bits. Never set with the switches off, so the default word is the bare index.
+pub(crate) const LAYER_HAS_MAP: u32 = 1 << 16;
+
 /// One drawn chunk's array indices, uniform over its vertices.
 #[derive(Clone, Copy)]
 pub struct ChunkShading {
-    /// Up to 4 layer-array indices (vertex `COLOR`); an unused slot repeats slot 0 and never shows,
-    /// as its alpha weight is 0.
+    /// Up to 4 layer-array words (vertex `COLOR`): the array index in the low 16 bits, flags
+    /// ([`LAYER_HAS_MAP`]) above. An unused slot repeats slot 0 and never shows, as its alpha
+    /// weight is 0.
     pub layers: [u32; 4],
     /// The alpha-array index (vertex `UV1.x`); 0 when the chunk has no map.
     pub alpha: u32,
@@ -179,14 +187,19 @@ impl AssetLoader for AdtLoader {
                     i
                 } else if let Some((layer, resolved)) = read_layer(ctx, &key).await {
                     // +1: index 0 is the fallback layer, which is not in `layers`.
-                    let index = layers.len() as u32 + 1;
+                    let mut word = layers.len() as u32 + 1;
                     if let Some(normals) = normal_chains.as_mut() {
-                        // Keyed on the name that resolved, so an `_s` layer takes `_s_n`.
-                        normals.push(crate::texture_pack::pack_normal_chain(&resolved));
+                        // Keyed on the name that resolved, so an `_s` layer takes `_s_n`. A map
+                        // that fails to load stays `None` and the layer keeps the guess: no bit.
+                        let chain = crate::texture_pack::pack_normal_chain(&resolved);
+                        if chain.is_some() {
+                            word |= LAYER_HAS_MAP;
+                        }
+                        normals.push(chain);
                     }
                     layers.push(layer);
-                    layer_index.insert(key, index);
-                    index
+                    layer_index.insert(key, word);
+                    word
                 } else {
                     0
                 };
@@ -339,4 +352,28 @@ fn computed_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     acc.into_iter()
         .map(|n| n.normalize_or_zero().to_array())
         .collect()
+}
+
+#[cfg(test)]
+mod layer_word_tests {
+    use super::LAYER_HAS_MAP;
+
+    /// The layer word crosses to the shader as an f32 vertex colour: every index with every flag
+    /// must round-trip exactly, and the shader's mask and bit test must read back what the loader
+    /// wrote. 0xffff is the widest index the mask admits; f32 is exact far beyond bit 16.
+    #[test]
+    fn the_layer_word_survives_the_f32_vertex_colour() {
+        for index in [0u32, 1, 4, 0xffff] {
+            for word in [index, index | LAYER_HAS_MAP] {
+                let crossed = word as f32 as u32;
+                assert_eq!(crossed, word);
+                assert_eq!(crossed & 0xffff, index, "the shader's index mask");
+                assert_eq!(
+                    crossed & LAYER_HAS_MAP != 0,
+                    word != index,
+                    "the shader's bit test"
+                );
+            }
+        }
+    }
 }

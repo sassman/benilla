@@ -7,9 +7,10 @@ writes the result into the alpha channel of the <stem>_n.png beside it, so
 roughness rides the normal map's unused alpha and costs the engine no binding
 of its own. Alpha 255 is reserved for "no roughness baked" - the engine keeps
 its brightness guess there - so real values clamp a margin below it, leaving
-the BC7 encode room to wobble without crossing into the sentinel. Tileset
-textures are skipped whole: the terrain path reads the _n alpha as map-vs-guess
-availability and needs it opaque.
+the BC7 encode room to wobble without crossing into the sentinel. Tilesets
+wrap-pad like normals.py, since they repeat across the terrain, and keep
+measured values under a zero alpha: theirs is a sheen mask over real colour,
+not a cutout.
 """
 
 import argparse
@@ -27,6 +28,11 @@ SENTINEL = 255  # alpha meaning "no roughness": the engine falls back to its gue
 ROUGH_MAX = 247  # the clamp that keeps encoder wobble clear of the sentinel
 
 
+def is_tileset(rel: Path) -> bool:
+    # Archive paths mix cases, so the prefix compares case-insensitively.
+    return rel.as_posix().lower().startswith("tileset/")
+
+
 def run_model(model, img: np.ndarray, device: torch.device) -> np.ndarray:
     """One HxWx3 float image in 0..1 through the model, same layout back."""
     t = torch.from_numpy(img.transpose(2, 0, 1)).unsqueeze(0).to(device)
@@ -35,21 +41,25 @@ def run_model(model, img: np.ndarray, device: torch.device) -> np.ndarray:
     return out.squeeze(0).clamp(0, 1).cpu().numpy().transpose(1, 2, 0)
 
 
-def roughness_for_file(model, src: Path, nmap: Path, device: torch.device) -> None:
+def roughness_for_file(model, src: Path, nmap: Path, rel: Path,
+                       device: torch.device) -> None:
     img = np.asarray(Image.open(src).convert("RGBA"), dtype=np.float32) / 255.0
     rgb, alpha = img[:, :, :3], img[:, :, 3]
     h, w = alpha.shape
-    # reflect padding cannot exceed the image extent minus one; tiny textures
-    # just get what context they have. Every source here mirror-pads: the
-    # wrapping tilesets never reach this walk.
+    # Padding cannot exceed the image extent minus one; tiny textures just get
+    # what context they have. Tilesets repeat across the terrain, so their true
+    # neighbourhood is the image itself wrapped; anything else mirror-pads.
     pad = min(PAD, h - 1, w - 1)
+    mode = "wrap" if is_tileset(rel) else "reflect"
 
-    out = run_model(model, np.pad(rgb, ((pad, pad), (pad, pad), (0, 0)), mode="reflect"), device)
+    out = run_model(model, np.pad(rgb, ((pad, pad), (pad, pad), (0, 0)), mode=mode), device)
     r = out[pad:pad + h, pad:pad + w].mean(axis=2)
 
     buf = np.round(r * 255).clip(0, ROUGH_MAX).astype(np.uint8)
     # Where alpha is 0 the RGB is cutout garbage; those texels carry no data.
-    buf[alpha == 0] = SENTINEL
+    # Except on tilesets: their alpha is the sheen mask over real colour.
+    if not is_tileset(rel):
+        buf[alpha == 0] = SENTINEL
 
     nm = Image.open(nmap).convert("RGB")
     if nm.size != (w, h):
@@ -82,11 +92,9 @@ def main() -> int:
     print(f"{Path(args.model).name}: {model.architecture.name}, 1x, on {device}")
 
     in_dir = Path(args.in_dir)
-    # Sources are the diffuse textures: not the _n maps, and no tilesets (the
-    # terrain path owns their alpha).
+    # Sources are the diffuse textures, not the _n maps they feed.
     files = sorted(p for p in in_dir.rglob("*.png")
-                   if not p.stem.endswith("_n")
-                   and not p.relative_to(in_dir).as_posix().lower().startswith("tileset/"))
+                   if not p.stem.endswith("_n"))
     if args.only:
         keep = set(Path(args.only).read_text().splitlines()) - {""}
         files = [p for p in files if p.relative_to(in_dir).as_posix() in keep]
@@ -102,7 +110,7 @@ def main() -> int:
             print(f"[{i}/{len(files)}] {rel}: no {nmap.name}, run normals.py first - skipped")
             continue
         t0 = time.time()
-        roughness_for_file(model, src, nmap, device)
+        roughness_for_file(model, src, nmap, rel, device)
         done += 1
         print(f"[{i}/{len(files)}] {rel} -> {nmap.name} alpha ({time.time() - t0:.2f}s)")
     total = time.time() - start
