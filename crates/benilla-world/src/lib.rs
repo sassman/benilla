@@ -115,6 +115,7 @@ pub mod dev_state;
 pub mod doodad_anim;
 pub mod enhanced_ao;
 pub mod enhanced_reflect;
+pub mod enhanced_relief;
 pub mod enhanced_shafts;
 pub mod enhanced_sun;
 pub mod entity_shade;

@@ -74,6 +74,11 @@ struct ModelParams {
 // Stage 1's texture, sampled at `stage1_uv` when `m.stage1.x` is set.
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var stage1_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var stage1_sampler: sampler;
+#ifdef WOW_ENH_NORMAL_MAP
+// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated material map of the
+// stage-0 texture, read through its sampler on a material whose `clutter_fade.z` bit 15 is set.
+@group(#{MATERIAL_BIND_GROUP}) @binding(103) var enh_normal_map: texture_2d<f32>;
+#endif
 
 // The shared light buffer (`lighting::global_light`, rows as packed there), updated once per
 // frame; terrain.wgsl mirrors the prefix, so a tree and the ground under it fog alike.
@@ -691,10 +696,72 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     return out;
 }
 
+#ifdef WOW_ENH_BUMP
+// Fork enhancement (`benilla_enhanced::bump`): the static pass's relief on the placed scenery
+// this shader draws (`clutter_fade.z` bit 14), so a placement keeps its surface across its fade
+// band. The three laws below copy static_gx.wgsl's.
+const ENH_RELIEF: u32 = 16384u;
+const ENH_HAS_MAP: u32 = 32768u;
+const ENH_LUMA: vec3<f32> = vec3<f32>(0.299, 0.587, 0.114);
+
+// Relief from the texel's own brightness `h`, read as a height: the normal tilts down its slope
+// by screen-space derivatives (Mikkelsen, "Bump Mapping Unparametrized Surfaces on the GPU").
+fn enh_bump(n: vec3<f32>, P: vec3<f32>, h: f32) -> vec3<f32> {
+    let dpx = dpdx(P);
+    let dpy = dpdy(P);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let det = dot(dpx, r1);
+    let slope = sign(det) * (dpdx(h) * r1 + dpdy(h) * r2);
+    // A brightness step of 1.0 stands for this many yards of height at strength 1.
+    let depth = 0.06 * f32(#{ENH_BUMP_STRENGTH}) / 1000.0;
+    let bumped = abs(det) * n - depth * slope;
+    let len2 = dot(bumped, bumped);
+    // A degenerate footprint (a pixel edge-on to its surface) keeps the smooth normal.
+    return select(n, bumped * inverseSqrt(max(len2, 1e-20)), len2 > 1e-20);
+}
+
+#ifdef WOW_ENH_NORMAL_MAP
+// The pack's tangent-space map `m` on the same tangent-free path (Schüler, "Normal Mapping
+// Without Precomputed Tangents"). The generator writes green up the image while the derived
+// bitangent runs down it (+v), so y flips.
+fn enh_map_normal(n: vec3<f32>, P: vec3<f32>, uv: vec2<f32>, m: vec3<f32>) -> vec3<f32> {
+    let dpx = dpdx(P);
+    let dpy = dpdy(P);
+    let duvx = dpdx(uv);
+    let duvy = dpdy(uv);
+    let r1 = cross(dpy, n);
+    let r2 = cross(n, dpx);
+    let t = r1 * duvx.x + r2 * duvy.x;
+    let b = r1 * duvx.y + r2 * duvy.y;
+    let det2 = max(dot(t, t), dot(b, b));
+    let strength = f32(#{ENH_BUMP_STRENGTH}) / 1000.0;
+    let bumped = (t * m.x - b * m.y) * (strength * inverseSqrt(max(det2, 1e-20))) + n * m.z;
+    let len2 = dot(bumped, bumped);
+    return select(n, bumped * inverseSqrt(max(len2, 1e-20)), len2 > 1e-20 && det2 > 1e-20);
+}
+#endif
+#endif
+
+#ifdef WOW_ENH_SPECULAR
+// Fork enhancement (`benilla_enhanced::specular`): the sun's highlight at P on the tilted normal
+// `n`, the ground's law (`terrain.wgsl`'s `sun_sheen`). A shadowed pixel takes none, nor a face
+// turned from the sun, and it fades out at night with the shadow map.
+fn enh_specular(P: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let l = -normalize(wow_light.light_sun.xyz);
+    let v = normalize(view.world_position - P);
+    let ndoth = max(dot(n, normalize(l + v)), 0.0);
+    var reach = step(0.0, dot(n, l));
+#ifdef WOW_ENH_SUN_SHADOW
+    reach *= enh_sun_vis * enh_map_law;
+#endif
+    return wow_light.light_spec.rgb * (pow(ndoth, wow_light.light_spec.w) * reach);
+}
+#endif
+
 #ifdef WOW_ENH_PIXEL_LIGHT
-// Fork enhancement: the vertex stage's light law at one pixel, on the interpolated normal.
-fn enh_pixel_primary(vs: WowVsOut) -> vec3<f32> {
-    let n = wow_normalize(vs.world_normal);
+// Fork enhancement: the vertex stage's light law at one pixel, on the normal `n`.
+fn enh_pixel_primary(vs: WowVsOut, n: vec3<f32>) -> vec3<f32> {
 #ifdef WOW_ENH_SUN_SHADOW
     // Outdoors only: an interior takes no sun.
     if (m.model_flags.z < 0.5 && lights.n_directional_lights > 0u) {
@@ -733,7 +800,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut
 #ifdef WOW_ENH_PIXEL_LIGHT
     // Fork enhancement: `primary` is relit here; everything below reads it as the reference does.
     var in = vs_in;
-    in.primary = enh_pixel_primary(vs_in);
+#ifndef WOW_ENH_BUMP
+    in.primary = enh_pixel_primary(vs_in, wow_normalize(vs_in.world_normal));
+#endif
 #endif
     // The UI model tile's cell clip: the reference gives each `<Model>` pane its widget rect as the
     // viewport; our panes share an atlas, so the tile passes its cell as a mat-anim row
@@ -906,6 +975,42 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut
     let base = alpha_discard(pbr_input.material, base_color);
 #endif
 
+#ifdef WOW_ENH_BUMP
+    // Fork enhancement: the relight waits for the texel, whose brightness tilts the normal. Every
+    // derivative and sample runs unconditionally, then the material's bits select.
+    let enh_bits = u32(m.clutter_fade.z);
+    let enh_relief = (enh_bits & ENH_RELIEF) != 0u;
+    let smooth_n = wow_normalize(vs_in.world_normal);
+    let guess_n = enh_bump(smooth_n, in.world_position.xyz, dot(base_color.rgb, ENH_LUMA));
+    var px_n = select(smooth_n, guess_n, enh_relief);
+    // The map's roughness alpha; 1.0, the "none baked" value, without a map.
+    var enh_rough = 1.0;
+#ifdef WOW_ENH_NORMAL_MAP
+#ifdef VERTEX_UVS_A
+    let nm = textureSampleBias(
+        enh_normal_map,
+        pbr_bindings::base_color_sampler,
+        vo.uv,
+        view.mip_bias,
+    );
+    // z rebuilds from xy: the maps are unit length, and the pack's BC7 quantisation shortens the
+    // sampled vector.
+    let nm_xy = nm.rg * 2.0 - vec2<f32>(1.0);
+    let mapped_n = enh_map_normal(
+        smooth_n,
+        in.world_position.xyz,
+        vo.uv,
+        vec3<f32>(nm_xy, sqrt(saturate(1.0 - dot(nm_xy, nm_xy)))),
+    );
+    if ((enh_bits & ENH_HAS_MAP) != 0u) {
+        px_n = mapped_n;
+        enh_rough = nm.a;
+    }
+#endif
+#endif
+    in.primary = enh_pixel_primary(vs_in, px_n);
+#endif
+
     // --- Lighting --------------------------------------------------------------------------------
     // The stage-0 modulate: the texel times the lit colour `vertex_light` clamped per vertex.
     let is_wmo = m.model_flags.x > 0.5;
@@ -959,6 +1064,19 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut
     if ((is_mod || is_mod2x) && !is_wmo) {
         rgb = base.rgb;
     }
+#ifdef WOW_ENH_SPECULAR
+    // Fork enhancement: the sun's highlight, outdoors and on lit scenery only. The map's measured
+    // roughness sets the gloss; without one (alpha 255, tested a little under it against BC7
+    // wobble) a brighter texel stands for a smoother surface.
+    if (enh_relief && !is_interior && !is_emissive) {
+        var gloss = smoothstep(0.15, 0.7, dot(base.rgb, ENH_LUMA));
+        if (enh_rough < 0.992) {
+            gloss = 1.0 - enh_rough;
+        }
+        let amount = gloss * f32(#{ENH_SPECULAR_STRENGTH}) / 1000.0;
+        rgb = min(rgb + enh_specular(in.world_position.xyz, px_n) * amount, vec3<f32>(1.0));
+    }
+#endif
     // Stage 1 combines with the stage-0 result, the lit texel, before the fog.
     if (stage1_on) {
         // The diffuse alpha is the batch and instance alpha, the shader's `obj_fade`.

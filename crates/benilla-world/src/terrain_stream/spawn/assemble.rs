@@ -246,6 +246,9 @@ pub fn spawn_model_entities(
                 seq_owner,
             )
         };
+        // Fork enhancement: placed scenery keeps the static pass's relief on this path.
+        crate::enhanced_relief::stamp(materials, &cutout);
+        crate::enhanced_relief::stamp(materials, &blend);
         // One classification for the census tally and the diverts, so the two cannot drift.
         let class = crate::static_merge::BatchClass {
             excluded: animated

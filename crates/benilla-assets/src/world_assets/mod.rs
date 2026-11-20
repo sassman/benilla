@@ -1036,6 +1036,7 @@ impl WorldAssets {
                 stage1: Vec4::ZERO, // a tuft is one texture
                 stage1_uv: Vec4::ZERO,
                 stage1_texture: None,
+                normal_map: None,
                 light_buf: self.shared_light.clone(),
                 order: None, // clutter sorts by its own centre
             },

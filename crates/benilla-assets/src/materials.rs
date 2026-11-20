@@ -130,6 +130,11 @@ pub struct WowModelExt {
     #[texture(101, visibility(fragment))]
     #[sampler(102, visibility(fragment))]
     pub stage1_texture: Option<Handle<Image>>,
+    /// Fork enhancement (`benilla_enhanced::normal_maps`): the pack's generated material map of
+    /// the stage-0 texture, on placed scenery only and read when `clutter_fade.z` bit 15 says so;
+    /// `None` binds the fallback image. It shares the albedo's sampler.
+    #[texture(103, visibility(fragment))]
+    pub normal_map: Option<Handle<Image>>,
     /// The shared global light (`lighting::global_light`), updated in place once a frame; the
     /// vertex stage reads its point-light table, since Bevy's clusterable lights are fragment-only.
     #[storage(90, read_only, buffer, visibility(vertex, fragment))]
@@ -335,6 +340,28 @@ impl MaterialExtension for WowModelExt {
         if benilla_enhanced::sun_shadows() {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("WOW_ENH_SUN_SHADOW".into());
+            }
+        }
+        // Fork enhancement: the static pass's relief and highlight on the scenery this path
+        // draws, so a placement looks the same on either side of its fade band. The strengths
+        // arrive in thousandths, since a shader def carries no float.
+        if let (Some(strength), Some(fragment)) =
+            (benilla_enhanced::bump(), descriptor.fragment.as_mut())
+        {
+            fragment.shader_defs.push("WOW_ENH_BUMP".into());
+            fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                "ENH_BUMP_STRENGTH".into(),
+                (strength * 1000.0).round() as u32,
+            ));
+            if benilla_enhanced::normal_maps() {
+                fragment.shader_defs.push("WOW_ENH_NORMAL_MAP".into());
+            }
+            if let Some(strength) = benilla_enhanced::specular() {
+                fragment.shader_defs.push("WOW_ENH_SPECULAR".into());
+                fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                    "ENH_SPECULAR_STRENGTH".into(),
+                    (strength * 1000.0).round() as u32,
+                ));
             }
         }
         // Fork enhancement: an alpha-tested batch's edge becomes multisample coverage. The

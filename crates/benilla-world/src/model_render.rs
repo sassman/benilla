@@ -349,6 +349,7 @@ pub fn model_material(
                     Vec4::new(0.0, 0.0, uv0[0], uv0[1])
                 },
                 stage1_texture: stage1.map(|s| s.texture.clone()),
+                normal_map: None,
                 light_buf: light.clone(),
                 // The sky keeps its own band.
                 order: order.filter(|_| !sky_depth),
@@ -484,6 +485,7 @@ pub fn zfill_material(
                 // No transform, as stage 0 here: the twin is not on the UV lane.
                 stage1_uv: Vec4::ZERO,
                 stage1_texture: stage1.map(|s| s.texture.clone()),
+                normal_map: None,
                 light_buf: light.clone(),
                 // A depth-fill copy, which its entity's link marks: it leads its instance by the
                 // `+0x8` key, whatever its own.
