@@ -247,3 +247,30 @@ build.
 signal that does not ride the `_n` alpha. The uniform ~20 s `glue_mgr` login-test
 timeouts correlate with a server already holding the login port; still unexplained at
 HEAD either way.
+
+### assets-08-terrain-roughness
+
+The track's last engine-side open closes. A terrain layer's "has a real normal map"
+signal moves off the `_n` alpha onto a flag bit in the per-vertex layer word
+(`LAYER_HAS_MAP`, bit 16 above the array index; seven flag bits stay free), and the freed
+alpha carries measured roughness for tilesets exactly as it does for the statics — same
+sentinel, same clamp. `roughness.py` now covers tilesets (wrap padding, since they repeat
+across the terrain; measured values kept under a zero alpha, which there means a sheen
+mask, not a cutout), and the terrain gloss shades from the map where the bit is set, the
+brightness guess otherwise, selected per layer and blended with the splat weights so a
+mapped and an unmapped layer cannot seam.
+
+**Results.** With every switch unset both captures stay byte-identical. The availability
+refactor alone moves the bump-only frame by a normalised MAE of 1e-6: the old path's
+availability was the BC7-decoded alpha, which wobbles a hair under 1, where the bit is
+exact, so mapped terrain now takes the full map weight. The gloss A/B on the same build
+(guess against measured) lands at MAE 0.0005 with the heat exactly on the ground: the
+guess's sheen carried the diffuse texture's own brightness as sparkle across the sunlit
+clay, where the measured map reads desert dirt as rough and lets the sun wedge sit
+matte — calmer, and physically the right answer. No seams on the splat boundaries,
+judged on the amplified diff.
+
+**Settled.** BC5 normal maps are retired, not deferred: with roughness riding the `_n`
+alpha, BC7 carries normal plus roughness at one byte per texel in one array, while BC5
+would need a separate roughness channel at half a byte more plus a binding. The
+availability signal this iteration built was the last reason to wait.
