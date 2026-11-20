@@ -274,3 +274,39 @@ judged on the amplified diff.
 alpha, BC7 carries normal plus roughness at one byte per texel in one array, while BC5
 would need a separate roughness channel at half a byte more plus a binding. The
 availability signal this iteration built was the last reason to wait.
+
+### assets-09-world-bake
+
+The pilot becomes the pack: the bake goes world-wide. The scope config collapses from
+hand-picked zones to the whole surface classes — every tileset in the chain, and every
+root WMO's referenced textures, derived from the chain listing itself (a group file is
+`<root>_NNN.wmo`; its textures live in the root) instead of a hand-coded landmark list,
+with the glue screens' Interface references excluded with the rest of the UI. The sharp
+list extends by family name, never by zone, since a zone name would miss the same surface
+elsewhere: the tilesets gain rubble, shale, cobble and brick (bare "Stone" would catch
+the Stonetalon zone prefix, so its non-cobble tiles are named as families), the WMO side
+gains the brick directory wholesale and a stone-family name pattern across every subdir.
+The encode loop goes one-job-per-core — each file's encode is independent and ctt takes
+one file at a time — with per-job logs and a fail-fast abort, verified byte-identical to
+the serial loop's output on a probe set before the swap.
+
+**Results.** 3,663 textures — ~14.7x the pilot — split 747 Siax / 2,916 Remacri, still a
+disjoint partition by construction; the pack lands at 19 GB (diffuse + material maps +
+7,326 KTX2) against the 25 GB stop line. The full bake runs ~1.9 h wall on MPS, the
+parallel encode doing 7,328 files in 434 s where the serial loop projected ~2 h. Zero
+decode failures, zero WMO-root read failures; the src manifest now carries every entry,
+closing the stale-manifest open, and a re-upscaled pilot texture reproduced its KTX2
+byte-identically. With every switch unset both captures stay byte-identical. New-zone
+spot checks: `stormwind` moves by MAE 2.1 and `felwood-noon` by 13.4 pack-on, with no
+missing-texture holes, seams, wrong colours or cutout halos in the crops. Handedness
+holds under a moved light: cobble relief lights on the same side at noon and under the
+55° midnight moon (the engine pins sun azimuth, so elevation is what a clock move can
+exercise). Cutout alpha is clean: binary sources keep their exact zeros through the
+chain; the "never reaches zero" cases are 4-bit-alpha sources whose low tail is authored
+edge gradient, not a threshold bug — documented, not fixed. One stray pruned: a pilot-era
+orc-name over-selection no WMO references.
+
+**Opened.** Felwood's root-mat tilesets visibly soften under Remacri — the gravel
+finding's denoising family again — making them candidates for the sharp list; a
+maintainer call, since the family line between "painted roots" and "ground detail" is
+taste.
