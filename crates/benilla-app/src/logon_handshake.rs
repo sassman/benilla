@@ -38,14 +38,16 @@ pub(crate) fn check(value: &str, _applied: &str, _rows: CvarRows<'_>) -> CvarVer
     }
 }
 
-/// The handshake the next logon speaks, from the row's applied value: the default when there
-/// is no row to read. A value the config file saved skips [`check`], as every row's does, and
-/// one that names nothing speaks the strong handshake, not the stock one: whoever wrote it
-/// wanted something other than the default, and a strong logon a server does not know ends
-/// with that said, where a stock one would send the password the weak way unnoticed.
+/// The handshake the next logon speaks, from the row's applied value. No row at all means no
+/// CVar table, which is a rig or an embedding and never a player (the shipped app always
+/// registers the table): that speaks the stock handshake, the reference's. A value the config
+/// file saved skips [`check`], as every row's does, and one that names nothing speaks the
+/// strong handshake, not the stock one: whoever wrote it wanted something other than the
+/// default, and a strong logon a server does not know ends with that said, where a stock one
+/// would send the password the weak way unnoticed.
 pub(crate) fn applied(value: Option<&str>) -> Handshake {
     let Some(value) = value else {
-        return Handshake::Strong;
+        return Handshake::default();
     };
     parse(value).unwrap_or_else(|| {
         bevy::log::warn!("cvar logonHandshake: '{value}' names no handshake, speaking strong");
@@ -79,10 +81,11 @@ mod tests {
         assert!(!check("storng", "stock", &rows).accept);
     }
 
-    /// A saved typo must not turn into the weak handshake.
+    /// A saved typo must not turn into the weak handshake; no table at all is not a player's
+    /// config and speaks the reference's.
     #[test]
     fn a_saved_value_that_names_nothing_never_speaks_stock() {
-        assert_eq!(applied(None), Handshake::Strong);
+        assert_eq!(applied(None), Handshake::Stock);
         assert_eq!(applied(Some("stock")), Handshake::Stock);
         assert_eq!(applied(Some("strong")), Handshake::Strong);
         assert_eq!(applied(Some("storng")), Handshake::Strong);
