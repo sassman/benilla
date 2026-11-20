@@ -30,6 +30,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-14-reflect` | water mirrors what the camera already drew | `WOW_ENH_WATER_REFLECT=1`, `WOW_ENH_WATER_REFLECT_STRENGTH` (0..1, default 1) | water seen at a flat angle: banks, huts, trunks and sky mirrored, moving with the ripples |
 | `enhanced-15-half-res` | ambient occlusion and light shafts gather at half resolution | part of `WOW_ENH_AO` and `WOW_ENH_SHAFTS` | nothing: the frame matches iteration 14; GPU time drops |
 | `enhanced-16-specular` | the ground's sun highlight on the static world too | `WOW_ENH_SPECULAR=1`, `WOW_ENH_SPECULAR_STRENGTH` (0..1, default 0.35); needs `WOW_ENH_BUMP` | rocks, roofs and trunks facing between the sun and the eye: a soft sheen that follows the relief |
+| `enhanced-17-entity-relief` | relief, pack normal maps and the highlight on placed scenery the entity path draws | part of `WOW_ENH_BUMP` and `WOW_ENH_SPECULAR`; the maps need `WOW_ENH_TEXTURE_PACK` | a prop or tree inside its fade band, and animated scenery: the surface no longer turns smooth there |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -130,7 +131,7 @@ row-9 colour and exponent `light_spec.w`, on the normal iteration 13 tilts, whet
 brightness guess or by the pack's map.
 
 - **Where**: the retained static pass, outdoors, on lit batches. Not interiors, not unlit
-  batches, not the entity path, so not characters.
+  batches, not characters. Iteration 17 adds the placed scenery the entity path draws.
 - **Gated** by the sun's shadow map and its day share: none in shade, none at night.
 - **Gloss** is a stand-in until the pack carries roughness: a brighter texel counts as
   smoother, so dark mortar and furrows stay matt. A roughness map would replace that one line.
@@ -143,15 +144,55 @@ Cost, from a clean build of the tag with everything else on: 60 fps at 1.5 rende
 and without the highlight once the machine settled (load average under 13), CPU 10.6-11.7 ms
 against 10.8-11.0 ms. Nothing measurable.
 
-On hold until the asset track's foundation is set, by the maintainer's call: normal maps on the
-entity path (`wow_model.wgsl`), and the pack's compressed loader, which the asset track took as
-`assets-06`. Its roughness maps (`assets-07`) are to replace the gloss line above.
+The asset track has since built the pack's compressed loader (`assets-06`) and the roughness
+maps that replace the gloss stand-in where the pack has them (`assets-07`); the entity path
+follows in iteration 17.
 
 Open:
 
 - **A flat low-poly face lights up as one piece.** Without a normal map a facet has one normal,
   so its highlight is a hard-edged wedge; with the pack's maps it breaks up along the relief.
 - **It follows the lighting sun**, like every sun term here.
+
+## Relief on the entity path (iteration 17)
+
+Iterations 13 and 16 and the asset track's maps lived in the retained static pass and the
+terrain only. A placement inside its fade band leaves that pass for ordinary entities, and so
+does every batch the pass declines (animated doodads, mostly), and there the surface turned
+smooth and lost its highlight. This iteration carries the three laws to `wow_model.wgsl`:
+`enh_bump`, `enh_map_normal` and `enh_specular`, copies of `static_gx.wgsl`'s.
+
+- **Who gets it**: placed scenery only. The world streamer marks the materials it builds for
+  ADT doodads, WMO groups and WMO props (`enhanced_relief::stamp`, `clutter_fade.z` bit 14).
+  Units, players, GameObjects and ground clutter go through other builders and stay smooth.
+  Additive and multiply cards, env-mapped batches, the depth-prime twin and the sky are
+  declined.
+- **The map**: where the pack holds one for the batch's texture the material binds it
+  (binding 103, the albedo's sampler) and sets bit 15; roughness rides its alpha, as in the
+  static pass. A map that fails to load is taken back off the material, which keeps the guess.
+- **No new switch**: it is `WOW_ENH_BUMP` and `WOW_ENH_SPECULAR` reaching one more draw path.
+
+Checked on the deterministic captures at 3200x1800, the build before against the build after:
+
+- Every switch off: 0.000 on `durotar-noon`, `water-noon` and `felwood-night`.
+- The parity instrument is the same scene drawn by the static pass and by the entity path alone
+  (`WOW_STATIC_GX=0 WOW_STATIC_MERGE=0`), full stack. With the pack: MAE 0.350 before, 0.004
+  after on `durotar-noon`; 0.432 before, 0.008 after on `water-noon`. Without the pack, on the
+  brightness guess: 0.425 to 0.007 and 0.481 to 0.009.
+- With the static pass on, the frame moves by 0.015 (`durotar-noon`) and 0.150 (`water-noon`):
+  the reeds and other animated scenery that pass never drew.
+
+Cost: 60 fps before and after at 1.5 render scale with the whole stack and the pack on both
+scenes. Nothing measurable. The three landmark shots render whole; a live frame's clouds and
+idle animations swamp a change this size, so they prove nothing beyond that.
+
+Open:
+
+- **Every model pipeline carries the code** while the switch is on, characters included; a
+  material without the mark computes the tilt and drops it. A pipeline key would save that, at
+  the price of more pipelines.
+- **A two-texture batch** takes the relief from its first texture alone; the static pass
+  declines those, so there is no reference for it.
 
 ## Sun shadows as built (iteration 5)
 
