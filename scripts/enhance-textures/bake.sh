@@ -38,6 +38,15 @@ SHARP_FAMILIES=(
   # every other WMO subdir, by the stone family's own names
   'Dungeons/Textures/[^/]+/[^/]*(stone|rock|gravel|cobble|boulder|brick)[^/]*\.'
 )
+
+# Families whose painted shadow pockets the upscaler lifts (micro-contrast
+# loss), restored by reshade.py's luminance transfer after upscaling. Siax is
+# no answer here: on these tiles it amplifies the source's DXT blocks into
+# false edges. Same pattern grammar as SHARP_FAMILIES; the two lists are
+# independent, reshade runs on whichever model's output.
+RESHADE_FAMILIES=(
+  'Tileset/Felwood/FelwoodRoots'  # the root mats, _s and Alpha variants included
+)
 # A python with scripts/enhance-textures/requirements.txt installed.
 VENV="${BAKE_VENV:-$REPO/scripts/enhance-textures/.venv}"
 
@@ -151,6 +160,16 @@ for split in "$MODEL:default" "$SHARP_MODEL:sharp"; do
   "$VENV/bin/python" "$REPO/scripts/enhance-textures/upscale.py" \
     --model "${split%%:*}" --in "$SRC" --out "$PACK" --only "$list" "${wrap_args[@]}"
 done
+
+# 3b. Reshade the listed families in place, before the maps: the restored
+# shading must also feed the generated normals and roughness.
+for pat in "${RESHADE_FAMILIES[@]}"; do
+  grep -iE "$pat" "$work/pngs.txt" || true
+done | sort -u > "$work/reshade.txt"
+if [ -s "$work/reshade.txt" ]; then
+  "$VENV/bin/python" "$REPO/scripts/enhance-textures/reshade.py" \
+    --src "$SRC" --in "$PACK" --only "$work/reshade.txt"
+fi
 
 # 4. Maps: a normal map per pack texture, then its roughness baked into that
 # map's alpha, tilesets included (terrain reads availability off its per-layer
