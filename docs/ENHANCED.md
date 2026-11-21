@@ -31,6 +31,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-15-half-res` | ambient occlusion and light shafts gather at half resolution | part of `WOW_ENH_AO` and `WOW_ENH_SHAFTS` | nothing: the frame matches iteration 14; GPU time drops |
 | `enhanced-16-specular` | the ground's sun highlight on the static world too | `WOW_ENH_SPECULAR=1`, `WOW_ENH_SPECULAR_STRENGTH` (0..1, default 0.35); needs `WOW_ENH_BUMP` | rocks, roofs and trunks facing between the sun and the eye: a soft sheen that follows the relief |
 | `enhanced-17-entity-relief` | relief, pack normal maps and the highlight on placed scenery the entity path draws | part of `WOW_ENH_BUMP` and `WOW_ENH_SPECULAR`; the maps need `WOW_ENH_TEXTURE_PACK` | a prop or tree inside its fade band, and animated scenery: the surface no longer turns smooth there |
+| `enhanced-18-sandstorm` | sand weather's grains as one streaming storm: shared wind, traveling eddies, gust surges, velocity-stretched grains | `WOW_ENH_SANDSTORM=1`, `WOW_ENH_SANDSTORM_DENSITY` (0..4, default 1) | a sandstorm (Durotar, Tanaris), in motion: streaks sweeping one way, swirling as they pass, surging and lulling in waves; near grains fast and bright, far ones slow and faint |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -352,6 +353,52 @@ Open, all of them the method's own limits:
 - **Magma, slime and interior pools** are unlit in the reference and reflect nothing.
 - The liquid material's bind group gained a texture and a sampler for every run; with the
   enhancement off they hold bevy's fallback texture and the shader never reads them.
+
+## The sand storm as built (iteration 18)
+
+The reference spawns each sand grain alone (`spawn_grain`, `0x6793f0`): no grain shares wind with
+another, so the faithful pool reads as drifting specks, not a storm. `weather::precip::storm`,
+behind `WOW_ENH_SANDSTORM`, replaces the grain pool — and only the pool: the sand mist, its
+grainy texture and its own laws are untouched, and with the switch on the reference grains do not
+also draw. The motion model is the judged mockup's, in world space:
+
+- **One wind** on the mist's own heading frame (the −1.57 azimuth the murk already streams
+  along), 22 yd/s planar with a 2 yd/s sink, eased toward the live heading over ~2 s so a facing
+  snap cannot slew the whole field in one frame.
+- **Traveling eddies**: the 2-D curl of a two-octave value-noise scalar (wavelength 14 yd),
+  sampled in a frame the wind advects, so the eddies ride downwind instead of boiling in place;
+  the curl is divergence-free, so grains swirl without bunching into clumps. A separate noise
+  channel bobs them vertically.
+- **A gust wave**: two octaves of 1-D noise over a 5 s period multiply the wind speed (±35 %)
+  and every grain's visibility (down to a 0.55 floor), so the veil surges in waves.
+- **The grains**: 3000 at full grade, scaled by the weather ramp and by
+  `WOW_ENH_SANDSTORM_DENSITY` (0..4); recycled through a wrapping camera-local box (±40 yd,
+  eye−10 to eye+14) with a 0.3 s re-fade so the wrap never pops; stretched along their velocity
+  (0.045 s of motion per half-quad, longer near the eye), 2.2 era px wide; tinted by the zone's
+  storm fog colour exactly as the reference grains are, fading out by 40 yd, so distance gives
+  parallax layers. Grains die against ground and roofs through the weather height grid — the
+  sim-side stand-in for a depth fade.
+
+The storm keeps an RNG of its own, so rain and snow spawn identically either way; the murk's
+puffs still land differently with the switch on, because the skipped grain spawns no longer
+draw from the shared stream. The laws are untouched — only the particular draw moves.
+
+Cost, `WOW_FPS_PROBE=600` on `durotar-noon` at 3200x1800 with the whole stack on and sand
+weather forced at full grade, three runs each: 60.0 fps held both ways; CPU 8.0-8.1 ms with the
+storm against 9.1-9.5 ms with the reference pool. The storm is cheaper than the pool it
+replaces: at full grade the pool integrates tens of thousands of live grains where the storm
+streams 3000. Byte-identity: `durotar-noon` with the switch unset diffs MAE 0.000 (max 0)
+against a build of the previous commit, both bare and with sand weather forced.
+
+Open, for a later iteration:
+
+- **No soft-particle fade**: the effect stream's shader has no depth tap, so a streak crossing a
+  wall face below its roof line clips hard instead of fading; the height grid only catches what
+  is under it from above.
+- **No per-grain scene lighting**: the whole field wears the fog colour, like the reference's
+  grains; a sun-side brightening would need the storm in a lit lane.
+- **A drain truncates the field's tail**: the eased density retires grains over about a second
+  of a clear-down, a few per frame, rather than each by its own fade.
 
 ## Roadmap to unblock
 
