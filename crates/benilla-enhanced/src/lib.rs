@@ -201,6 +201,24 @@ pub fn normal_maps() -> bool {
     bump().is_some() && texture_pack().is_some()
 }
 
+/// `WOW_ENH_SANDSTORM=1`: sand weather's grains become one coherent streaming storm — a shared
+/// wind with traveling curl-noise eddies, gust surges and velocity-stretched grains — where the
+/// reference spawns each grain alone with no shared flow. The reference grain pool stops drawing;
+/// the sand mist and its laws stay. The value scales the grain budget, 0 to 4, from
+/// `WOW_ENH_SANDSTORM_DENSITY` (1.0 when unset).
+pub fn sandstorm() -> Option<f32> {
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        on(&ON, "WOW_ENH_SANDSTORM").then(|| {
+            std::env::var("WOW_ENH_SANDSTORM_DENSITY")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map_or(1.0, |v| v.clamp(0.0, 4.0))
+        })
+    })
+}
+
 /// `WOW_ENH_TEXTURE_PACK=<dir>`: a texture present under `<dir>` as a PNG at its archive path
 /// (`Tileset/Durotar/DurotarDirt.png`) loads in place of the install's BLP, on both read routes
 /// (`docs/ENHANCED_ASSETS.md`, "The override"). Unset or empty, no pack path is ever probed.

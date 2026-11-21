@@ -21,6 +21,7 @@ mod census;
 mod mist;
 mod pool;
 mod render;
+mod storm;
 mod wind;
 use census::{census, profile};
 use mist::{push_mist, run_mist, Mist};
@@ -170,6 +171,9 @@ pub(super) struct Precip {
     snow: Pool,
     sand: Pool,
     mist: Mist,
+    /// The enhanced sand storm (`WOW_ENH_SANDSTORM`); empty and never advanced with the switch
+    /// off, so the default frame stays the reference's.
+    storm: storm::Storm,
     rng: u32,
 }
 
@@ -248,6 +252,7 @@ fn setup_precip(
         snow: Pool::default(),
         sand: Pool::default(),
         mist: Mist::default(),
+        storm: storm::Storm::default(),
         rng: 0x9E37_79B9,
     });
 }
@@ -298,6 +303,7 @@ fn simulate_precip(
         snow,
         sand,
         mist,
+        storm,
         rng,
         ..
     } = precip;
@@ -337,19 +343,35 @@ fn simulate_precip(
         dt,
         cam_pos,
     );
-    run_kind(
-        sand,
-        WeatherKind::Sand,
-        &weather,
-        &wind,
-        &mut heights,
-        &spatial,
-        &filter,
-        rng,
-        now,
-        dt,
-        cam_pos,
-    );
+    // Enhancement (`WOW_ENH_SANDSTORM`): the streamed storm replaces the reference grain pool
+    // entirely — running both would double the grains — while the sand mist above stays.
+    if let Some(scale) = benilla_enhanced::sandstorm() {
+        storm::run_storm(
+            storm,
+            scale,
+            &weather,
+            &wind,
+            &mut heights,
+            &spatial,
+            &filter,
+            dt,
+            cam_pos,
+        );
+    } else {
+        run_kind(
+            sand,
+            WeatherKind::Sand,
+            &weather,
+            &wind,
+            &mut heights,
+            &spatial,
+            &filter,
+            rng,
+            now,
+            dt,
+            cam_pos,
+        );
+    }
 
     // The 1 Hz state log, while there is weather or anything left in the pools.
     *census_frames += 1;
@@ -357,6 +379,7 @@ fn simulate_precip(
         || !rain.drops.is_empty()
         || !snow.drops.is_empty()
         || !sand.drops.is_empty()
+        || !storm.grains.is_empty()
         || rain.pending_len() > 0
         || snow.pending_len() > 0
         || sand.pending_len() > 0)
@@ -392,6 +415,9 @@ fn simulate_precip(
             if let Some(p) = profile(&pool.drops, cam_pos, fade_in) {
                 debug!("weather column ({name}): {p}");
             }
+        }
+        if let Some(c) = storm.census() {
+            debug!("weather storm (sand): {c}");
         }
         *census_frames = 0;
     }
@@ -503,14 +529,19 @@ fn push_precip(
         );
         // Sand grains: untextured points in the fog colour (`0x67a44f` reads light state
         // `+0x70`), alpha blend with fog off (`0x67a1d9`–`0x67a216`), like the flakes a
-        // camera-relative stand-in for wgpu's missing point size.
+        // camera-relative stand-in for wgpu's missing point size. Under `WOW_ENH_SANDSTORM`
+        // the streamed storm draws instead, in the same state and colour.
         let start = quads.begin();
-        push_grains(
-            &mut quads.verts,
-            &precip.sand.drops,
-            view,
-            lighting.fog_color,
-        );
+        if benilla_enhanced::sandstorm().is_some() {
+            storm::push_storm(&mut quads.verts, &precip.storm, view, lighting.fog_color);
+        } else {
+            push_grains(
+                &mut quads.verts,
+                &precip.sand.drops,
+                view,
+                lighting.fog_color,
+            );
+        }
         quads.commit_quads(
             start,
             EffectDrawSpec {
@@ -522,7 +553,8 @@ fn push_precip(
     // The mist texture is the effect ctor's argument: sand passes WeatherMistGrainy01
     // (`0x679181`), rain and snow SnowMist01 (`0x67465e`, `0x677461`). Deviation: the shared
     // mist pool retextures its live puffs on a type change, where the reference's old effect
-    // keeps its own mist while it drains.
+    // keeps its own mist while it drains, because benilla keeps one pool for every kind and a
+    // second, draining pool is not worth carrying for those few seconds.
     let mist_tex = match weather.effect_kind {
         WeatherKind::Sand => &assets.mist_sand,
         _ => &assets.mist,
