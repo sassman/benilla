@@ -32,6 +32,7 @@ they are never committed: `scripts/enhanced-shots.sh <name>` writes them to `tar
 | `enhanced-16-specular` | the ground's sun highlight on the static world too | `WOW_ENH_SPECULAR=1`, `WOW_ENH_SPECULAR_STRENGTH` (0..1, default 0.35); needs `WOW_ENH_BUMP` | rocks, roofs and trunks facing between the sun and the eye: a soft sheen that follows the relief |
 | `enhanced-17-entity-relief` | relief, pack normal maps and the highlight on placed scenery the entity path draws | part of `WOW_ENH_BUMP` and `WOW_ENH_SPECULAR`; the maps need `WOW_ENH_TEXTURE_PACK` | a prop or tree inside its fade band, and animated scenery: the surface no longer turns smooth there |
 | `enhanced-18-sandstorm` | sand weather's grains as one streaming storm: shared wind, traveling eddies, gust surges, velocity-stretched grains | `WOW_ENH_SANDSTORM=1`, `WOW_ENH_SANDSTORM_DENSITY` (0..4, default 1) | a sandstorm (Durotar, Tanaris), in motion: streaks sweeping one way, swirling as they pass, surging and lulling in waves; near grains fast and bright, far ones slow and faint |
+| `enhanced-19-turbulence` | turbulence riding on the streamed storm: churning eddies, a finer shiver octave, per-grain slip | part of `WOW_ENH_SANDSTORM` | the same sandstorm in motion: eddies rolling over and dying instead of gliding, close grains shivering apart, light grains snapping to a gust past heavy ones |
 
 The `WOW_ENH_*` switches are the fork's own, in `crates/benilla-enhanced`; the others are benilla's.
 Frame cost, `WOW_FPS_PROBE=600` on the capture scenario `water-noon` at 3200x1800 (macOS/Metal),
@@ -399,6 +400,34 @@ Open, for a later iteration:
   grains; a sun-side brightening would need the storm in a lit lane.
 - **A drain truncates the field's tail**: the eased density retires grains over about a second
   of a clear-down, a few per frame, rather than each by its own fade.
+
+## Turbulence as built (iteration 19)
+
+Iteration 18's eddy field was frozen noise advected with the wind: neighbouring grains ride the
+same eddy forever, so the whole cloud glides as one body — a stream taken too literally, as
+judged from the clips. Three ingredients put the churn in, all inside `weather::precip::storm`
+and the existing switch; the strength is baked into the constants, no new switch or knob, and
+the turbulence rides on the 22 yd/s sweep rather than replacing it:
+
+- **Temporal churn**: each curl octave crossfades toward an independent sibling field under a
+  per-octave rotor (`cos·a + sin·b`), so an eddy rolls over and dies within a quarter turn
+  instead of gliding forever. The rotor preserves the field's energy, every octave stays a pure
+  curl (so still divergence-free), and smaller eddies turn over faster (0.25/0.5/1.1 rad/s). A
+  scrolled offset was rejected: it only glides the same eddies sideways.
+- **A finer octave**: a third curl layer at 3.5 yd wavelength and 2.0 yd/s, rougher per yard
+  than both coarse octaves, so close grains shiver against each other instead of riding one
+  eddy in lockstep.
+- **Per-grain slip**: each grain carries an inertial lag of 0.05–0.45 s — its heft, so heavy
+  grains trail a gust while light ones snap to it and overtake — plus a mean-reverting flutter
+  walk (1.9 yd/s, 0.7 s correlation, vertical share halved) on an RNG forked at spawn, so the
+  shared spawn stream's draws stay in lockstep whatever each grain's walk consumes.
+
+Cost, `WOW_FPS_PROBE=600` on `durotar-noon` at 3200x1800, stack on, sand forced at full grade,
+three runs each in one session: 60.0 fps held both ways; CPU 8.4-9.8 ms with the churned storm
+against 9.3-9.8 ms with the reference pool, so still at or under the pool it replaces.
+Byte-identity: switch unset, `durotar-noon` bare and sand-forced, MAE 0.000 (max 0) against a
+build of the previous commit. The iteration-18 open items (soft-particle fade, per-grain scene
+lighting, per-grain fade on clear-down) stand unchanged.
 
 ## Roadmap to unblock
 
